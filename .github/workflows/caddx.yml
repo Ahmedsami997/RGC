@@ -1,0 +1,56 @@
+name: CaddX kiosk
+
+on:
+  push:
+    paths:
+      - "caddx-kiosk/**"
+      - ".github/workflows/caddx.yml"
+  workflow_dispatch:
+    inputs:
+      caddx_url:
+        description: "CaddX web address baked into the Android app (https://...)"
+        required: false
+        default: ""
+
+jobs:
+  server:
+    name: Server tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: caddx-kiosk
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm test
+
+  android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: caddx-kiosk/android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - name: Build APK
+        env:
+          CADDX_URL: ${{ github.event.inputs.caddx_url }}
+        run: |
+          if [ -n "$CADDX_URL" ]; then
+            ./gradlew --no-daemon assembleRelease -PcaddxUrl="$CADDX_URL"
+          else
+            ./gradlew --no-daemon assembleRelease
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CaddX-android-apk
+          path: caddx-kiosk/android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error

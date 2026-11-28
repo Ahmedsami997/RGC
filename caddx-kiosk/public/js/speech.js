@@ -1,0 +1,300 @@
+// Speech layer: speech-to-text (listening), text-to-speech (talking) and
+// barge-in (the guest interrupts CaddX by speaking).
+//
+// Two engines with the same interface:
+//  - NativeSpeech: used inside the CaddX Android app (window.CaddxNative bridge)
+//  - WebSpeech:    used in Chrome / Edge (Windows kiosk, Android Chrome)
+
+const LANG_TAGS = { en: "en-US", ar: "ar-BH" };
+export const isArabic = (s) => /[؀-ۿ]/.test(s || "");
+
+class Emitter {
+  constructor() { this.handlers = {}; }
+  on(type, fn) { (this.handlers[type] ||= []).push(fn); return this; }
+  emit(type, data) { (this.handlers[type] || []).forEach((fn) => { try { fn(data); } catch (e) { console.error(e); } }); }
+}
+
+/* ======================================================================= */
+/*  Web engine (Chrome / Edge)                                             */
+/* ======================================================================= */
+class WebSpeech extends Emitter {
+  constructor(cfg) {
+    super();
+    this.cfg = cfg;
+    this.kind = "web";
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    this.sttSupported = Boolean(SR);
+    this.ttsSupported = "speechSynthesis" in window;
+    this.SR = SR;
+    this.rec = null;
+    this.listening = false;
+    this.queue = [];
+    this.speakingItem = null;
+    this.voices = [];
+    this.monitor = null;
+    if (this.ttsSupported) {
+      const load = () => { this.voices = speechSynthesis.getVoices(); };
+      load();
+      speechSynthesis.addEventListener?.("voiceschanged", load);
+      // Chrome can silently pause long speech; keep it alive.
+      setInterval(() => {
+        if (speechSynthesis.speaking && !speechSynthesis.paused) return;
+        if (speechSynthesis.paused && this.speakingItem) speechSynthesis.resume();
+      }, 5000);
+    }
+  }
+
+  /* ---------- listening ---------- */
+  listen(lang) {
+    if (!this.sttSupported) { this.emit("stt-error", "not-supported"); return; }
+    this.stopListening(true);
+    const rec = new this.SR();
+    rec.lang = LANG_TAGS[lang] || lang;
+    rec.continuous = false; // one utterance per session: most reliable on Android + Windows
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+    let finalText = "";
+    let gotFinal = false;
+    rec.onresult = (ev) => {
+      let interim = "";
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        const r = ev.results[i];
+        if (r.isFinal) finalText += r[0].transcript;
+        else interim += r[0].transcript;
+      }
+      if (interim) this.emit("stt-partial", (finalText + " " + interim).trim());
+      if (finalText.trim() && !gotFinal) {
+        gotFinal = true;
+        this.emit("stt-final", finalText.trim());
+        try { rec.stop(); } catch {}
+      }
+    };
+    rec.onspeechstart = () => this.emit("stt-speech");
+    rec.onerror = (ev) => {
+      if (ev.error === "aborted") return;
+      this.emit("stt-error", ev.error || "unknown");
+    };
+    rec.onend = () => {
+      if (this.rec !== rec) return;
+      this.rec = null;
+      this.listening = false;
+      this.emit("stt-end", { gotFinal });
+    };
+    this.rec = rec;
+    this.listening = true;
+    try {
+      rec.start();
+    } catch (e) {
+      // "already started" race: retry once shortly after
+      this.rec = null;
+      this.listening = false;
+      setTimeout(() => this.emit("stt-end", { gotFinal: false }), 300);
+    }
+  }
+
+  stopListening(silent = false) {
+    const rec = this.rec;
+    if (!rec) return;
+    if (silent) this.rec = null; // ignore its onend
+    this.listening = false;
+    try { rec.abort(); } catch {}
+  }
+
+  /* ---------- speaking ---------- */
+  pickVoice(lang) {
+    const voices = this.voices.length ? this.voices : (this.ttsSupported ? speechSynthesis.getVoices() : []);
+    const wanted = (this.cfg.voice && this.cfg.voice[lang]) || [];
+    for (const name of wanted) {
+      const v = voices.find((x) => x.name === name);
+      if (v) return v;
+    }
+    const prefix = lang === "ar" ? "ar" : "en";
+    const pool = voices.filter((v) => v.lang && v.lang.toLowerCase().startsWith(prefix));
+    if (!pool.length) return null;
+    const maleHints = lang === "ar"
+      ? ["Ali", "Hamed", "Shakir", "Fahed", "Omar", "Taim", "Bassel", "Hamdan", "Male"]
+      : ["Andrew", "Guy", "Ryan", "Christopher", "Eric", "Brian", "Davis", "Roger", "Thomas", "Male", "Daniel"];
+    const regionPref = lang === "ar" ? ["ar-BH", "ar-AE", "ar-SA", "ar-KW", "ar-QA"] : ["en-GB", "en-US"];
+    const score = (v) => {
+      let s = 0;
+      if (/natural|neural|online/i.test(v.name)) s += 50; // Edge cloud voices = most human
+      if (/google/i.test(v.name)) s += 20;
+      if (maleHints.some((h) => v.name.includes(h))) s += 15;
+      const r = regionPref.findIndex((p) => v.lang.toLowerCase() === p.toLowerCase());
+      if (r >= 0) s += 10 - r;
+      if (v.localService === false) s += 3;
+      return s;
+    };
+    return pool.sort((a, b) => score(b) - score(a))[0];
+  }
+
+  /** Add a sentence to the speaking queue. */
+  speak(text, lang) {
+    if (!this.ttsSupported || !text.trim()) return;
+    this.queue.push({ text, lang });
+    if (!this.speakingItem) this._next();
+  }
+
+  get isSpeaking() { return Boolean(this.speakingItem) || this.queue.length > 0; }
+
+  _next() {
+    const item = this.queue.shift();
+    if (!item) {
+      this.speakingItem = null;
+      this.emit("tts-idle");
+      return;
+    }
+    this.speakingItem = item;
+    const u = new SpeechSynthesisUtterance(item.text);
+    const voice = this.pickVoice(item.lang);
+    if (voice) { u.voice = voice; u.lang = voice.lang; } else { u.lang = LANG_TAGS[item.lang]; }
+    u.rate = this.cfg.voice?.rate ?? 1;
+    u.pitch = this.cfg.voice?.pitch ?? 1;
+    let finished = false;
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(watchdog);
+      if (this.speakingItem === item) this._next();
+    };
+    // Watchdog: some Android builds never fire "end".
+    const watchdog = setTimeout(done, 4000 + item.text.length * 110);
+    u.onstart = () => this.emit("tts-start", item);
+    u.onboundary = () => this.emit("tts-word");
+    u.onend = done;
+    u.onerror = (ev) => {
+      if (ev.error === "not-allowed") this.emit("tts-blocked");
+      if (ev.error !== "interrupted" && ev.error !== "canceled") console.warn("TTS error", ev.error);
+      done();
+    };
+    item.utterance = u; // keep a reference (Chrome GC bug drops "end" events otherwise)
+    speechSynthesis.speak(u);
+  }
+
+  stopSpeaking() {
+    this.queue = [];
+    this.speakingItem = null;
+    if (this.ttsSupported) speechSynthesis.cancel();
+  }
+
+  /** "Unlock" audio on the first touch (browsers require a user gesture). */
+  unlock() {
+    if (!this.ttsSupported) return;
+    const u = new SpeechSynthesisUtterance(" ");
+    u.volume = 0;
+    speechSynthesis.speak(u);
+  }
+
+  /* ---------- barge-in (guest talks over CaddX) ---------- */
+  async startBargeIn() {
+    if (this.monitor) return;
+    const token = {};
+    this.monitor = token;
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false },
+      });
+    } catch {
+      if (this.monitor === token) this.monitor = null;
+      return; // barge-in unavailable; the mic button still interrupts
+    }
+    if (this.monitor !== token) { stream.getTracks().forEach((t) => t.stop()); return; }
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const src = ctx.createMediaStreamSource(stream);
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    src.connect(analyser);
+    const buf = new Float32Array(analyser.fftSize);
+    const history = [];
+    const started = performance.now();
+    let loudSince = 0;
+    const threshold = this.cfg.voice?.bargeInDb ?? 14;
+    const timer = setInterval(() => {
+      analyser.getFloatTimeDomainData(buf);
+      let sum = 0;
+      for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+      const db = 20 * Math.log10(Math.sqrt(sum / buf.length) + 1e-8);
+      history.push(db);
+      if (history.length > 50) history.shift(); // ~2.5 s
+      const sorted = [...history].sort((a, b) => a - b);
+      const floor = sorted[Math.floor(sorted.length * 0.5)];
+      const now = performance.now();
+      if (now - started < 700) return; // warm-up
+      if (db > floor + threshold && db > -50) {
+        if (!loudSince) loudSince = now;
+        if (now - loudSince > 280) {
+          this.stopBargeIn();
+          this.emit("barge-in");
+        }
+      } else {
+        loudSince = 0;
+      }
+    }, 50);
+    token.cleanup = () => {
+      clearInterval(timer);
+      stream.getTracks().forEach((t) => t.stop());
+      ctx.close().catch(() => {});
+    };
+  }
+
+  stopBargeIn() {
+    const m = this.monitor;
+    this.monitor = null;
+    if (m && m.cleanup) m.cleanup();
+  }
+}
+
+/* ======================================================================= */
+/*  Native engine (CaddX Android app)                                      */
+/* ======================================================================= */
+class NativeSpeech extends Emitter {
+  constructor(cfg) {
+    super();
+    this.cfg = cfg;
+    this.kind = "native";
+    this.native = window.CaddxNative;
+    this.sttSupported = true;
+    this.ttsSupported = true;
+    this.listening = false;
+    this.pending = 0; // sentences queued in the native TTS
+    this.seq = 0;
+    window.CaddxBridge = {
+      dispatch: (json) => {
+        let ev;
+        try { ev = typeof json === "string" ? JSON.parse(json) : json; } catch { return; }
+        switch (ev.type) {
+          case "stt-partial": this.emit("stt-partial", ev.text); break;
+          case "stt-final": this.emit("stt-final", ev.text); break;
+          case "stt-speech": this.emit("stt-speech"); break;
+          case "stt-error": this.emit("stt-error", ev.code); break;
+          case "stt-end": this.listening = false; this.emit("stt-end", { gotFinal: Boolean(ev.gotFinal) }); break;
+          case "tts-start": this.emit("tts-start", {}); break;
+          case "tts-word": this.emit("tts-word"); break;
+          case "tts-done":
+            this.pending = Math.max(0, this.pending - 1);
+            if (this.pending === 0) this.emit("tts-idle");
+            break;
+          case "barge-in": this.emit("barge-in"); break;
+        }
+      },
+    };
+  }
+  listen(lang) { this.listening = true; this.native.startListening(LANG_TAGS[lang] || lang); }
+  stopListening() { this.listening = false; this.native.stopListening(); }
+  speak(text, lang) {
+    if (!text.trim()) return;
+    this.pending++;
+    this.native.speak(String(++this.seq), text, LANG_TAGS[lang] || lang);
+  }
+  get isSpeaking() { return this.pending > 0; }
+  stopSpeaking() { this.pending = 0; this.native.stopSpeaking(); }
+  unlock() {}
+  startBargeIn() { this.native.setBargeIn(true); }
+  stopBargeIn() { this.native.setBargeIn(false); }
+}
+
+export function createSpeech(cfg) {
+  if (window.CaddxNative && typeof window.CaddxNative.startListening === "function") return new NativeSpeech(cfg);
+  return new WebSpeech(cfg);
+}

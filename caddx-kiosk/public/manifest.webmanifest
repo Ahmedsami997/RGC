@@ -1,0 +1,15 @@
+{
+  "name": "CaddX · Royal Golf Club",
+  "short_name": "CaddX",
+  "description": "Live voice AI golf concierge for Royal Golf Club",
+  "start_url": "./?kiosk=0",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#040b06",
+  "theme_color": "#06120a",
+  "icons": [
+    { "src": "assets/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "assets/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

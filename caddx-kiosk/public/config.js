@@ -1,0 +1,69 @@
+// CaddX kiosk settings. Edit this file to customise the screen (no rebuild needed).
+window.CADDX_CONFIG = {
+  // Where the chat API lives. "" = same server that serves this page.
+  apiBase: "",
+  // Must match CADDX_KIOSK_KEY on the server if you set one (optional).
+  kioskKey: "",
+
+  // Starting language: "en" or "ar". Guests can switch by tapping the language in the header.
+  defaultLang: "en",
+
+  // Spoken greeting when a guest walks up (camera) or taps the mic.
+  greeting: {
+    en: "Hello and welcome to Royal Golf Club! I'm CaddX, your golf assistant. How can I help you today?",
+    ar: "أهلاً وسهلاً بك في نادي الغولف الملكي! أنا كادكس، مساعدك في الغولف. كيف أقدر أساعدك اليوم؟",
+  },
+  // Text shown while nobody is in front of the screen.
+  attractText: {
+    en: "Step closer and say hello — or tap the mic to talk to me",
+    ar: "اقترب وقل مرحباً — أو اضغط على الميكروفون للتحدث معي",
+  },
+  // Quick question chips (tap to ask).
+  suggestions: {
+    en: [
+      "Tell me about the golf course",
+      "How do I book a tee time?",
+      "How can I fix my slice?",
+      "Explain the golf handicap",
+      "What should I wear to play?",
+    ],
+    ar: [
+      "حدثني عن ملعب الغولف",
+      "كيف أحجز وقتاً للعب؟",
+      "كيف أصلح ضربة السلايس؟",
+      "اشرح لي نظام الهانديكاب",
+      "ماذا ألبس للعب الغولف؟",
+    ],
+  },
+
+  // Camera presence detection
+  camera: {
+    enabled: true,
+    showPreview: true, // small round camera preview at the top
+    autoGreet: true, // start talking automatically when a face is detected
+    minFaceWidth: 0.1, // face must be at least 10% of the frame width (person is close)
+    arriveMs: 800, // face must be seen this long before greeting
+    leaveMs: 20000, // nobody seen this long => conversation ends and resets
+  },
+
+  // Voice
+  voice: {
+    // Exact voice names to prefer (first match wins). Leave empty for automatic choice.
+    // Best on Windows Edge: "Microsoft Andrew Online (Natural)", "Microsoft Ali Online (Natural) - Arabic (Bahrain)"
+    en: [],
+    ar: [],
+    rate: 1.0,
+    pitch: 1.0,
+    // Barge-in: how much louder (dB) than the background the guest must speak to interrupt CaddX.
+    bargeInDb: 14,
+  },
+
+  // Optional avatar videos (put files in public/assets/). If missing, the photo is animated instead.
+  avatarVideos: {
+    idle: "assets/avatar-idle.mp4",
+    talking: "assets/avatar-talking.mp4",
+  },
+
+  // Restart the page every night at this hour (local time) to keep the kiosk fresh. null = off.
+  nightlyReloadHour: 4,
+};
