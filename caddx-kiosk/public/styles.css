@@ -104,6 +104,10 @@ body[data-state="boot"] .live-dot, body[data-state="offline"] .live-dot { backgr
 }
 .avatar img, .avatar video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 0; }
 .avatar video { transition: opacity .35s; }
+#avatarLive { opacity: 0; object-position: 50% 18%; background: transparent; }
+.avatar.live #avatarLive { opacity: 1; }
+.avatar.live #avatarImg, .avatar.live #avatarIdle, .avatar.live #avatarTalk { opacity: 0; }
+.avatar.live .scanlines { opacity: .25; }
 .scanlines {
   position: absolute; inset: 0; pointer-events: none; mix-blend-mode: multiply; opacity: .55;
   background: repeating-linear-gradient(to bottom, rgba(0, 0, 0, 0) 0 2px, rgba(0, 0, 0, .35) 2px 3px);

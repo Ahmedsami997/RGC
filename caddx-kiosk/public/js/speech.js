@@ -8,7 +8,7 @@
 const LANG_TAGS = { en: "en-US", ar: "ar-BH" };
 export const isArabic = (s) => /[؀-ۿ]/.test(s || "");
 
-class Emitter {
+export class Emitter {
   constructor() { this.handlers = {}; }
   on(type, fn) { (this.handlers[type] ||= []).push(fn); return this; }
   emit(type, data) { (this.handlers[type] || []).forEach((fn) => { try { fn(data); } catch (e) { console.error(e); } }); }
@@ -297,4 +297,44 @@ class NativeSpeech extends Emitter {
 export function createSpeech(cfg) {
   if (window.CaddxNative && typeof window.CaddxNative.startListening === "function") return new NativeSpeech(cfg);
   return new WebSpeech(cfg);
+}
+
+/* ======================================================================= */
+/*  Router: one stable "speech" object for the app. It forwards calls and  */
+/*  events to whichever engine is active (browser/Android or LiveAvatar).  */
+/* ======================================================================= */
+const EVENTS = ["stt-partial", "stt-final", "stt-speech", "stt-error", "stt-end", "tts-start", "tts-word", "tts-idle", "tts-blocked", "barge-in"];
+
+export class SpeechRouter extends Emitter {
+  constructor(base) {
+    super();
+    this.base = base;
+    this.active = base;
+    this.attached = new Set();
+    this.attach(base);
+  }
+  attach(engine) {
+    if (this.attached.has(engine)) return;
+    this.attached.add(engine);
+    for (const type of EVENTS) engine.on(type, (d) => { if (this.active === engine) this.emit(type, d); });
+  }
+  /** Switch engines (quietly stops the old one). */
+  use(engine) {
+    if (!engine || engine === this.active) return;
+    this.attach(engine);
+    const old = this.active;
+    this.active = engine;
+    try { old.stopBargeIn(); old.stopSpeaking(); old.stopListening(true); } catch {}
+  }
+  get kind() { return this.active.kind; }
+  get sttSupported() { return this.active.sttSupported; }
+  get ttsSupported() { return this.active.ttsSupported; }
+  get isSpeaking() { return this.active.isSpeaking; }
+  listen(lang) { this.active.listen(lang); }
+  stopListening(silent) { this.active.stopListening(silent); }
+  speak(text, lang) { this.active.speak(text, lang); }
+  stopSpeaking() { this.active.stopSpeaking(); }
+  unlock() { this.base.unlock(); }
+  startBargeIn() { this.active.startBargeIn(); }
+  stopBargeIn() { this.active.stopBargeIn(); }
 }

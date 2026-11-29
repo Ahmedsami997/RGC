@@ -58,6 +58,16 @@ window.CADDX_CONFIG = {
     bargeInDb: 14,
   },
 
+  // HeyGen LiveAvatar: real presenter video with exact lip-sync.
+  // Turned on automatically when LIVEAVATAR_API_KEY is set on the server.
+  liveAvatar: {
+    enabled: true,
+    connectTimeoutMs: 15000, // if the live avatar is not ready by then, use the photo avatar
+    speakTimeoutMs: 9000, // if it does not start talking by then, use the backup voice
+    bargeIn: true, // guest can interrupt by talking
+    idleEndMs: 120000, // end a silent live conversation after 2 minutes (saves credits)
+  },
+
   // Optional avatar videos (put files in public/assets/). If missing, the photo is animated instead.
   avatarVideos: {
     idle: "assets/avatar-idle.mp4",

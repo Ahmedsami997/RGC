@@ -89,16 +89,41 @@ This stops casual use of your address, but the key is still visible in the page 
 
 ---
 
-## 6. Using your own avatar video (optional)
+## 6. Real lip-sync avatar with HeyGen LiveAvatar (recommended)
 
-The avatar is the photo from the reference design, animated with a hologram effect: it materialises, breathes, and moves while talking.
-For full motion, add two short looping videos (MP4, portrait, dark background):
+With LiveAvatar, the presenter is a live video whose **mouth moves exactly with every word**.
+Claude still writes every answer. HeyGen only gives the presenter a face and a voice and hears the guest.
+HeyGen's own AI is switched off (CaddX starts sessions in "restricted mode", with no context).
 
-- `public/assets/avatar-idle.mp4`: the presenter standing naturally
-- `public/assets/avatar-talking.mp4`: the presenter talking with gestures
+1. Create an account at **https://app.liveavatar.com** and copy your **API key**.
+2. **Create your avatar.** To look like the reference picture, create a **custom avatar** from a short video of the presenter in the Royal Golf Club polo. Use a plain dark or green background. Copy its **avatar ID**.
+   To test first, use **sandbox mode** (`LIVEAVATAR_SANDBOX=1`). It's free, uses HeyGen's demo avatar "Wayne", and each session stops after about 1 minute.
+3. Optionally, pick voices in LiveAvatar (one for English, one for Arabic) and copy their **voice IDs**. If you leave them empty, the avatar's default voice is used.
+4. Add these settings to `.env` (Windows) or to Vercel → Settings → Environment Variables, then restart or redeploy:
 
-CaddX detects them automatically and switches between them as it listens and talks.
-For true lip-sync, a streaming avatar service such as HeyGen or D-ID can be added later.
+   ```
+   LIVEAVATAR_API_KEY=...
+   LIVEAVATAR_AVATAR_ID=...
+   LIVEAVATAR_VOICE_ID_EN=...      (optional)
+   LIVEAVATAR_VOICE_ID_AR=...      (optional)
+   ```
+
+How it works on the screen:
+- When a guest walks up, CaddX shows "Connecting…" and the live presenter rises up from the platform within a few seconds.
+- The guest talks normally. HeyGen hears them, Claude answers, and the presenter says the answer with exact lip-sync.
+- The guest can interrupt by talking. The presenter stops and listens.
+- When the guest leaves, or after 2 minutes of silence, the live session is closed, so you only pay while someone is talking.
+- If HeyGen isn't set up, is unreachable, or doesn't speak, CaddX switches to the animated photo and the built-in voice. The screen never goes dead.
+
+Cost: LiveAvatar charges **2 credits per minute** while a session is open (see the plans on liveavatar.com).
+Tapping **English / العربية** reconnects the presenter in the other language, which takes a few seconds.
+
+### Without HeyGen: your own avatar videos
+
+Without LiveAvatar, the avatar is the reference photo with a hologram effect: it materialises, breathes, and moves while talking.
+You can add two looping MP4 videos (portrait, dark background) for more movement:
+`public/assets/avatar-idle.mp4` and `public/assets/avatar-talking.mp4`. CaddX detects them automatically.
+These are not lip-synced.
 
 ---
 
@@ -112,6 +137,11 @@ For true lip-sync, a streaming avatar service such as HeyGen or D-ID can be adde
 | `CADDX_KIOSK_KEY` | (empty) | Optional shared key between the screen and the server |
 | `CADDX_MOCK` | (empty) | `1` turns on demo mode with no AI calls, for testing the screen |
 | `PORT` | `8787` | Local server port |
+| `LIVEAVATAR_API_KEY` | (empty) | HeyGen LiveAvatar API key. Setting it turns on the lip-synced live avatar. |
+| `LIVEAVATAR_AVATAR_ID` | (empty) | Your LiveAvatar avatar ID |
+| `LIVEAVATAR_VOICE_ID_EN` / `_AR` | (empty) | Voices for English / Arabic (optional) |
+| `LIVEAVATAR_SANDBOX` | (empty) | `1` = free test mode with the demo avatar, about 1-minute sessions |
+| `LIVEAVATAR_MAX_SESSION_SECONDS` | (plan limit) | Hard cap per live session |
 
 ## 8. Troubleshooting
 
@@ -136,4 +166,5 @@ npm test
 - `server.js` runs the local server (Windows). `api/chat.js` is the Vercel function. Both use `lib/chat.js`, which calls Claude with streaming and sends the text as Server-Sent Events.
 - `public/js/app.js` runs the conversation loop. `speech.js` handles listening, talking and interruptions, using the Web Speech API in browsers or the native bridge in the Android app. `presence.js` handles camera face detection with MediaPipe, which runs locally on the screen, and falls back to motion detection. `avatar.js` animates the hologram.
 - `android/` contains the Android kiosk app (Java, no extra libraries). `SpeechBridge.java` provides native speech recognition, text-to-speech and echo-cancelled barge-in.
-- Privacy: camera frames are only analysed on the screen to detect a face. No image or video is stored or sent anywhere. Only the guest's spoken or typed text is sent to Claude to get an answer.
+- `public/js/liveavatar.js` connects HeyGen LiveAvatar. `lib/liveavatar.js` creates the session token on the server (`/api/avatar-token`), so the HeyGen key never reaches the screen. `SpeechRouter` in `speech.js` switches between the live avatar and the backup voice.
+- Privacy: camera frames are only analysed on the screen to detect a face. No image or video is stored or sent anywhere. Only the guest's spoken or typed text is sent to Claude to get an answer. With LiveAvatar on, the guest's voice is streamed to HeyGen so it can be transcribed.

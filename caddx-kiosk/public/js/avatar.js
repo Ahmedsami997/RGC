@@ -51,6 +51,12 @@ export class Avatar {
     }
   }
 
+  /** Show the HeyGen live video instead of the photo / local videos. */
+  showLive(on) {
+    if (on && !this.el.classList.contains("live")) this.materialize();
+    this.el.classList.toggle("live", on);
+  }
+
   pulse() {
     this.el.classList.add("pulse");
     clearTimeout(this.pulseT);

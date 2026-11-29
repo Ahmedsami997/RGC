@@ -5,7 +5,9 @@
   "description": "CaddX - Royal Golf Club live voice AI concierge for interactive kiosk screens",
   "type": "module",
   "main": "server.js",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "postinstall": "node scripts/prepare-assets.mjs",
     "build": "node scripts/prepare-assets.mjs",
@@ -14,8 +16,10 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.14.0",
+    "@heygen/liveavatar-web-sdk": "0.0.20",
     "@mediapipe/tasks-vision": "0.10.14",
     "dotenv": "16.4.5",
+    "esbuild": "0.28.2",
     "express": "4.22.3"
   }
 }
