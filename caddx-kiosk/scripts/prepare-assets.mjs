@@ -28,6 +28,25 @@ if (fs.existsSync(src)) {
   console.warn("[caddx] @mediapipe/tasks-vision not installed - camera will use motion detection");
 }
 
+// HeyGen LiveAvatar SDK (lip-synced live avatar): bundle it into one browser file.
+try {
+  const esbuild = await import("esbuild");
+  await esbuild.build({
+    entryPoints: [path.join(root, "node_modules", "@heygen", "liveavatar-web-sdk", "lib", "index.esm.js")],
+    outfile: path.join(root, "public", "vendor", "liveavatar.mjs"),
+    bundle: true,
+    format: "esm",
+    platform: "browser",
+    target: "es2020",
+    minify: true,
+    legalComments: "none",
+    logLevel: "error",
+  });
+  console.log("[caddx] LiveAvatar SDK bundled to public/vendor/liveavatar.mjs");
+} catch (err) {
+  console.warn(`[caddx] LiveAvatar SDK not bundled (${err.message}). The photo avatar will be used.`);
+}
+
 fs.mkdirSync(modelDir, { recursive: true });
 if (fs.existsSync(modelFile) && fs.statSync(modelFile).size > 100_000) {
   console.log("[caddx] Face model already present");

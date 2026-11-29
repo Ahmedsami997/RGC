@@ -44,3 +44,54 @@ test("chat handler streams SSE in mock mode", async () => {
   server.close();
   delete process.env.CADDX_MOCK;
 });
+
+import { buildTokenBody, avatarTokenHandler, SANDBOX_AVATAR_ID } from "../lib/liveavatar.js";
+
+test("LiveAvatar token body: FULL mode, no context, language + voice", () => {
+  const env = { LIVEAVATAR_AVATAR_ID: "av-1", LIVEAVATAR_VOICE_ID_EN: "v-en", LIVEAVATAR_VOICE_ID_AR: "v-ar", LIVEAVATAR_MAX_SESSION_SECONDS: "600" };
+  const en = buildTokenBody("en", env);
+  assert.equal(en.mode, "FULL");
+  assert.equal(en.avatar_id, "av-1");
+  assert.equal(en.is_sandbox, false);
+  assert.deepEqual(en.avatar_persona, { language: "en", voice_id: "v-en" });
+  assert.equal(en.avatar_persona.context_id, undefined);
+  assert.equal(en.max_session_duration, 600);
+  assert.equal(buildTokenBody("ar", env).avatar_persona.voice_id, "v-ar");
+  const sb = buildTokenBody("en", { LIVEAVATAR_SANDBOX: "1" });
+  assert.equal(sb.avatar_id, SANDBOX_AVATAR_ID);
+  assert.equal(sb.is_sandbox, true);
+  assert.equal(sb.avatar_persona.voice_id, undefined);
+});
+
+test("avatar-token handler: 404 when not configured, proxies token when configured", async () => {
+  delete process.env.LIVEAVATAR_API_KEY;
+  let server = http.createServer(avatarTokenHandler).listen(0);
+  let port = server.address().port;
+  let r = await fetch(`http://127.0.0.1:${port}/`, { method: "POST", body: "{}" });
+  assert.equal(r.status, 404);
+  server.close();
+
+  process.env.LIVEAVATAR_API_KEY = "test-key";
+  process.env.LIVEAVATAR_SANDBOX = "1";
+  const realFetch = globalThis.fetch;
+  let sent;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).startsWith("https://api.liveavatar.com")) {
+      sent = { url, init };
+      return new Response(JSON.stringify({ code: 1000, data: { session_id: "s1", session_token: "tok" }, message: "ok" }), { status: 200 });
+    }
+    return realFetch(url, init);
+  };
+  server = http.createServer(avatarTokenHandler).listen(0);
+  port = server.address().port;
+  r = await realFetch(`http://127.0.0.1:${port}/`, { method: "POST", body: JSON.stringify({ lang: "ar" }) });
+  assert.equal(r.status, 200);
+  assert.deepEqual(await r.json(), { sessionToken: "tok", sessionId: "s1", sandbox: true });
+  assert.equal(sent.url, "https://api.liveavatar.com/v1/sessions/token");
+  assert.equal(sent.init.headers["X-API-KEY"], "test-key");
+  assert.equal(JSON.parse(sent.init.body).avatar_persona.language, "ar");
+  server.close();
+  globalThis.fetch = realFetch;
+  delete process.env.LIVEAVATAR_API_KEY;
+  delete process.env.LIVEAVATAR_SANDBOX;
+});

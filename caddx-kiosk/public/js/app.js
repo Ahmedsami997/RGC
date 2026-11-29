@@ -4,7 +4,8 @@
 //      ▲                                          ▲   ▲                                              │
 //      └──────(guest walks away / End)────────────┘   └───────(reply finished / guest interrupts)────┘
 
-import { createSpeech, isArabic } from "./speech.js";
+import { createSpeech, isArabic, SpeechRouter } from "./speech.js";
+import { LiveAvatarEngine } from "./liveavatar.js";
 import { Presence } from "./presence.js";
 import { Avatar } from "./avatar.js";
 
@@ -14,7 +15,7 @@ const isAndroid = /Android/i.test(navigator.userAgent);
 
 const TEXT = {
   en: {
-    live: "Live", listening: "Listening…", thinking: "Thinking…", speaking: "Speaking", ready: "Tap to talk",
+    connecting: "Connecting…", live: "Live", listening: "Listening…", thinking: "Thinking…", speaking: "Speaking", ready: "Tap to talk",
     welcome: "Hi there", standby: "Tap the mic to talk", conversation: "Conversation", empty: "Your conversation will appear here.",
     typeHere: "Type your question…",
     netError: "Sorry, I'm having trouble connecting right now. Please try again in a moment, or ask our reception team.",
@@ -26,7 +27,7 @@ const TEXT = {
     camBlocked: "Camera unavailable — tap the mic to start talking.",
   },
   ar: {
-    live: "مباشر", listening: "أستمع إليك…", thinking: "أفكر…", speaking: "أتحدث", ready: "اضغط للتحدث",
+    connecting: "جارٍ الاتصال…", live: "مباشر", listening: "أستمع إليك…", thinking: "أفكر…", speaking: "أتحدث", ready: "اضغط للتحدث",
     welcome: "مرحباً", standby: "اضغط على الميكروفون للتحدث", conversation: "المحادثة", empty: "ستظهر محادثتك هنا.",
     typeHere: "اكتب سؤالك…",
     netError: "عذراً، أواجه مشكلة في الاتصال حالياً. يرجى المحاولة بعد قليل، أو التوجه إلى فريق الاستقبال.",
@@ -42,8 +43,14 @@ const TEXT = {
 /* ------------------------------------------------------------------ */
 /* State                                                              */
 /* ------------------------------------------------------------------ */
-const speech = createSpeech(cfg);
+const baseSpeech = createSpeech(cfg);
+const speech = new SpeechRouter(baseSpeech);
 const avatar = new Avatar(cfg);
+// HeyGen LiveAvatar (real lip-synced presenter). Falls back to the photo avatar
+// + browser/Android voice whenever it is not configured or not reachable.
+const live = cfg.liveAvatar?.enabled === false ? null : new LiveAvatarEngine(cfg, $("avatarLive"));
+let liveDisabled = !live; // becomes true if the server has no LiveAvatar key
+let liveConnecting = null;
 let presence = null;
 
 let lang = cfg.defaultLang === "ar" ? "ar" : "en";
@@ -125,6 +132,15 @@ function setLang(l, { restartListening = true } = {}) {
   renderChips();
   setState(state);
   if (state === "attract") setCaption(cfg.attractText?.[lang] || "", "hint");
+  if (changed && restartListening && active && live && speech.active === live) {
+    // The avatar's ears are set per language: reconnect in the new language.
+    useBase();
+    live.stop().then(() => connectLive()).then((ok) => {
+      if (!ok) return;
+      if (!active) { live.stop(); return; }
+      if (state === "listening" || state === "standby") { activateLive(); if (state === "listening") listen(); }
+    });
+  }
   if (changed && restartListening && state === "listening") listen();
 }
 
@@ -151,13 +167,54 @@ function renderTranscript() {
 /* ------------------------------------------------------------------ */
 /* Conversation flow                                                  */
 /* ------------------------------------------------------------------ */
-function startSession({ greet = true } = {}) {
+/* ---------- live avatar helpers ---------- */
+function useBase() {
+  speech.use(baseSpeech);
+  avatar.showLive(false);
+}
+
+function activateLive() {
+  if (!live?.ready || !active) return false;
+  speech.use(live);
+  avatar.showLive(true);
+  return true;
+}
+
+/** Connects the HeyGen avatar (once). Resolves true when the video is live. */
+function connectLive() {
+  if (!live || liveDisabled) return Promise.resolve(false);
+  if (live.ready) return Promise.resolve(true);
+  if (liveConnecting) return liveConnecting;
+  const ms = cfg.liveAvatar?.connectTimeoutMs ?? 15000;
+  liveConnecting = Promise.race([
+    live.start(lang),
+    new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), ms)),
+  ])
+    .then(() => true)
+    .catch((err) => {
+      if (/HTTP 404/.test(err.message)) liveDisabled = true; // not configured on the server
+      console.warn("[caddx] live avatar unavailable, using photo avatar:", err.message);
+      live.stop();
+      return false;
+    })
+    .finally(() => { liveConnecting = null; });
+  return liveConnecting;
+}
+
+async function startSession({ greet = true } = {}) {
   touch();
   if (active) { if (state === "standby" || state === "attract") listen(); return; }
   active = true;
   history = [];
   emptyListens = 0;
   avatar.materialize();
+  if (live && !liveDisabled) {
+    setState("thinking");
+    $("statusText").textContent = t("connecting");
+    const ok = await connectLive();
+    if (!active) { if (ok) live.stop(); return; } // guest left while connecting
+    if (ok) activateLive();
+  }
   if (greet && cfg.greeting?.[lang]) speakLocal(cfg.greeting[lang]);
   else listen();
 }
@@ -165,6 +222,7 @@ function startSession({ greet = true } = {}) {
 function endSession() {
   turn++;
   active = false;
+  if (live) { useBase(); live.stop(); } // stop the paid avatar session right away
   abortCtrl?.abort();
   abortCtrl = null;
   reply = null;
@@ -221,7 +279,12 @@ async function ask(text) {
   text = (text || "").trim();
   if (!text) return;
   touch();
-  if (!active) { active = true; history = []; avatar.materialize(); }
+  if (!active) {
+    active = true;
+    history = [];
+    avatar.materialize();
+    connectLive().then((ok) => { if (ok && !active) live.stop(); }); // switches over after this reply
+  }
   interrupt();
   speech.stopListening(true);
   if (isArabic(text) && lang !== "ar") setLang("ar", { restartListening: false });
@@ -351,6 +414,7 @@ function afterReply() {
   reply = null;
   touch();
   if (!active) return;
+  if (live?.ready && speech.active !== live) activateLive();
   emptyListens = 0;
   listen();
 }
@@ -358,6 +422,24 @@ function afterReply() {
 /* ------------------------------------------------------------------ */
 /* Speech events                                                      */
 /* ------------------------------------------------------------------ */
+if (live) {
+  live.on("disconnected", () => {
+    if (speech.active !== live) return;
+    console.warn("[caddx] live avatar disconnected, switching to photo avatar");
+    useBase();
+    if (active && state === "listening") listen();
+    else if (active && state === "speaking" && reply?.streamDone) afterReply();
+  });
+  live.on("speak-failed", (text) => {
+    console.warn("[caddx] live avatar did not speak, using backup voice");
+    useBase();
+    live.stop();
+    if (!active || muted) { if (reply?.streamDone) afterReply(); return; }
+    for (const s of splitSentences(text, true).sentences) speech.speak(s, isArabic(s) ? "ar" : "en");
+    if (!speech.isSpeaking && reply?.streamDone) afterReply();
+  });
+}
+
 speech.on("tts-start", () => {
   if (state !== "speaking" && reply) setState("speaking");
   // Allow the guest to interrupt by talking (like a phone call).
@@ -526,6 +608,8 @@ setInterval(() => {
     if (!someoneThere && idle > 60000) endSession();
     if (someoneThere && state === "standby" && idle > 180000) endSession();
   }
+  // Live avatar minutes cost credits: end a silent conversation sooner.
+  if (active && speech.active === live && (state === "listening" || state === "standby") && idle > (cfg.liveAvatar?.idleEndMs ?? 120000)) endSession();
   const h = cfg.nightlyReloadHour;
   if (h != null && !active && new Date().getHours() === h && Date.now() - bootTime > 2 * 3600 * 1000) location.reload();
 }, 5000);
