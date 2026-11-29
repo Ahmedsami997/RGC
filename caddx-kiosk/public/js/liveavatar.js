@@ -50,7 +50,13 @@ export class LiveAvatarEngine extends Emitter {
       headers: { "Content-Type": "application/json", ...(this.cfg.kioskKey ? { "X-Caddx-Key": this.cfg.kioskKey } : {}) },
       body: JSON.stringify({ lang }),
     });
-    if (!res.ok) throw new Error("avatar-token HTTP " + res.status);
+    if (!res.ok) {
+      const info = await res.json().catch(() => ({}));
+      const why = res.status === 404 ? "LIVEAVATAR_API_KEY is not set on the server"
+        : res.status === 401 ? "kiosk key mismatch"
+        : info.message || info.error || "server error";
+      throw new Error(`avatar-token HTTP ${res.status}: ${why}`);
+    }
     const { sessionToken } = await res.json();
     if (my !== this.startToken) throw new Error("superseded");
 
