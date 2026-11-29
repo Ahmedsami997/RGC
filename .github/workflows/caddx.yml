@@ -39,7 +39,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - uses: android-actions/setup-android@v3
+      # GitHub's ubuntu runners already include the Android SDK (ANDROID_HOME).
       - name: Build APK
         env:
           CADDX_URL: ${{ github.event.inputs.caddx_url }}
