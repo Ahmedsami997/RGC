@@ -104,16 +104,48 @@ public class MainActivity extends Activity {
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                // Stay inside the CaddX site; ignore links to other sites.
                 Uri target = request.getUrl();
+                if ("caddx".equals(target.getScheme())) {
+                    // Buttons on CaddX's own help pages
+                    if ("settings".equals(target.getHost())) main.post(MainActivity.this::showSettings);
+                    else main.post(MainActivity.this::loadCaddx);
+                    return true;
+                }
                 Uri home = Uri.parse(getUrl());
-                return target.getHost() == null || !target.getHost().equals(home.getHost());
+                boolean sameSite = target.getHost() != null && target.getHost().equals(home.getHost());
+                if (sameSite) return false;
+                if (request.isForMainFrame()) {
+                    // The site sent us somewhere else (for example a Vercel login page).
+                    // Show why, instead of a black screen.
+                    String host = target.getHost() == null ? "" : target.getHost();
+                    main.removeCallbacks(loadTimeout);
+                    if (host.endsWith("vercel.com")) {
+                        showHelp("The CaddX website is locked by Vercel",
+                                "Vercel asks for a login before showing the site, so the screen cannot open it.<br><br>"
+                                + "Fix: Vercel &rarr; your CaddX project &rarr; Settings &rarr; <b>Deployment Protection</b> &rarr; "
+                                + "set <b>Vercel Authentication</b> to <b>Disabled</b> &rarr; Save. Then tap Try again.");
+                    } else {
+                        showHelp("The CaddX website redirected to another site",
+                                "It tried to open: " + android.text.Html.escapeHtml(host)
+                                + "<br><br>Check the web address in CaddX settings.");
+                    }
+                }
+                return true;
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (url != null && url.startsWith("http")) main.removeCallbacks(loadTimeout);
             }
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request.isForMainFrame()) {
-                    view.loadData(offlinePage(), "text/html", "UTF-8");
+                    main.removeCallbacks(loadTimeout);
+                    showHelp("Connecting&hellip; / &#1580;&#1575;&#1585;&#1613; &#1575;&#1604;&#1575;&#1578;&#1589;&#1575;&#1604;&hellip;",
+                            "CaddX could not reach " + android.text.Html.escapeHtml(getUrl())
+                            + "<br>(" + android.text.Html.escapeHtml(String.valueOf(error.getDescription())) + ")"
+                            + "<br><br>Check the internet connection. Retrying automatically&hellip;");
                     main.removeCallbacks(retryLoad);
                     main.postDelayed(retryLoad, 10_000);
                 }
@@ -132,15 +164,49 @@ public class MainActivity extends Activity {
 
         root.addView(webView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        addSecretCorner();
+    }
+
+    private final long[] cornerTaps = new long[5];
+    private int cornerIndex = 0;
+
+    /** Invisible square in the bottom-left corner: tap it 5 times quickly to open CaddX settings. */
+    private void addSecretCorner() {
+        View corner = new View(this);
+        int size = (int) (56 * getResources().getDisplayMetrics().density);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(size, size);
+        lp.gravity = android.view.Gravity.BOTTOM | android.view.Gravity.START;
+        corner.setOnClickListener(v -> {
+            long now = SystemClock.elapsedRealtime();
+            cornerTaps[cornerIndex % 5] = now;
+            cornerIndex++;
+            if (cornerIndex >= 5 && now - cornerTaps[cornerIndex % 5] < 3000) {
+                cornerIndex = 0;
+                showSettings();
+            }
+        });
+        root.addView(corner, lp);
     }
 
     private final Runnable retryLoad = this::loadCaddx;
 
-    private String offlinePage() {
-        return "<html><body style='background:#040b06;color:#a6e07c;font-family:sans-serif;"
-                + "display:flex;align-items:center;justify-content:center;height:100vh;margin:0;text-align:center'>"
-                + "<div><h1 style='color:#fff'>CaddX</h1><p>Connecting&hellip; / &#1580;&#1575;&#1585;&#1613; &#1575;&#1604;&#1575;&#1578;&#1589;&#1575;&#1604;&hellip;</p></div>"
-                + "</body></html>";
+    /** If the site shows nothing for 25 seconds, explain instead of leaving a black screen. */
+    private final Runnable loadTimeout = () -> showHelp("CaddX is taking too long to open",
+            "The page at " + android.text.Html.escapeHtml(getUrl()) + " did not load.<br><br>"
+                    + "Check the internet connection and that this web address is correct.");
+
+    /** A simple CaddX-styled page with Try again / Settings buttons. */
+    private void showHelp(String title, String bodyHtml) {
+        String html = "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'></head>"
+                + "<body style='background:#040b06;color:#cfe8c4;font-family:sans-serif;display:flex;align-items:center;"
+                + "justify-content:center;min-height:100vh;margin:0;text-align:center'>"
+                + "<div style='max-width:640px;padding:24px'><h1 style='color:#fff'>CaddX</h1>"
+                + "<h2 style='color:#a6e07c'>" + title + "</h2><p style='font-size:20px;line-height:1.5'>" + bodyHtml + "</p>"
+                + "<p style='margin-top:32px'>"
+                + "<a href='caddx://reload' style='display:inline-block;margin:8px;padding:16px 28px;border-radius:40px;background:#6cc046;color:#062010;text-decoration:none;font-size:20px'>Try again</a>"
+                + "<a href='caddx://settings' style='display:inline-block;margin:8px;padding:16px 28px;border-radius:40px;background:#183021;color:#a6e07c;text-decoration:none;font-size:20px'>Settings</a>"
+                + "</p></div></body></html>";
+        webView.loadDataWithBaseURL("https://caddx.local/", html, "text/html", "UTF-8", null);
     }
 
     private String getUrl() {
@@ -156,6 +222,8 @@ public class MainActivity extends Activity {
             showSettings();
             return;
         }
+        main.removeCallbacks(loadTimeout);
+        main.postDelayed(loadTimeout, 25_000);
         webView.loadUrl(url);
     }
 
