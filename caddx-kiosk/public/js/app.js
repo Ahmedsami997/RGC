@@ -1,0 +1,549 @@
+// CaddX kiosk controller: the live-call conversation loop.
+//
+//   attract ──(face seen / tap)──► greeting ──► listening ──(guest speaks)──► thinking ──► speaking ──┐
+//      ▲                                          ▲   ▲                                              │
+//      └──────(guest walks away / End)────────────┘   └───────(reply finished / guest interrupts)────┘
+
+import { createSpeech, isArabic } from "./speech.js";
+import { Presence } from "./presence.js";
+import { Avatar } from "./avatar.js";
+
+const cfg = window.CADDX_CONFIG || {};
+const $ = (id) => document.getElementById(id);
+const isAndroid = /Android/i.test(navigator.userAgent);
+
+const TEXT = {
+  en: {
+    live: "Live", listening: "Listening…", thinking: "Thinking…", speaking: "Speaking", ready: "Tap to talk",
+    welcome: "Hi there", standby: "Tap the mic to talk", conversation: "Conversation", empty: "Your conversation will appear here.",
+    typeHere: "Type your question…",
+    netError: "Sorry, I'm having trouble connecting right now. Please try again in a moment, or ask our reception team.",
+    refusal: "Sorry, I can't help with that one. Is there anything about golf or the club I can help you with?",
+    micBlocked: "Microphone access is blocked. Please allow the microphone for this app.",
+    noMic: "No microphone found. Please check the microphone connection.",
+    noStt: "Voice input is not supported in this browser. Use Chrome or Edge — or tap the keyboard to type.",
+    sttNetwork: "Voice recognition needs an internet connection. Retrying…",
+    camBlocked: "Camera unavailable — tap the mic to start talking.",
+  },
+  ar: {
+    live: "مباشر", listening: "أستمع إليك…", thinking: "أفكر…", speaking: "أتحدث", ready: "اضغط للتحدث",
+    welcome: "مرحباً", standby: "اضغط على الميكروفون للتحدث", conversation: "المحادثة", empty: "ستظهر محادثتك هنا.",
+    typeHere: "اكتب سؤالك…",
+    netError: "عذراً، أواجه مشكلة في الاتصال حالياً. يرجى المحاولة بعد قليل، أو التوجه إلى فريق الاستقبال.",
+    refusal: "عذراً، لا أستطيع المساعدة في هذا. هل هناك شيء عن الغولف أو النادي أقدر أساعدك فيه؟",
+    micBlocked: "الوصول إلى الميكروفون محظور. يرجى السماح باستخدام الميكروفون.",
+    noMic: "لم يتم العثور على ميكروفون. يرجى التحقق من التوصيل.",
+    noStt: "الإدخال الصوتي غير مدعوم في هذا المتصفح. استخدم كروم أو إيدج، أو اضغط على لوحة المفاتيح للكتابة.",
+    sttNetwork: "التعرف على الصوت يحتاج اتصالاً بالإنترنت. جارٍ إعادة المحاولة…",
+    camBlocked: "الكاميرا غير متاحة — اضغط على الميكروفون لبدء التحدث.",
+  },
+};
+
+/* ------------------------------------------------------------------ */
+/* State                                                              */
+/* ------------------------------------------------------------------ */
+const speech = createSpeech(cfg);
+const avatar = new Avatar(cfg);
+let presence = null;
+
+let lang = cfg.defaultLang === "ar" ? "ar" : "en";
+let state = "boot";
+let active = false; // a conversation (session) is running
+let muted = false;
+let history = []; // [{role, content}]
+let turn = 0; // increments on every new turn; stale async work checks it
+let abortCtrl = null;
+let reply = null; // { turn, text, buffer, streamDone, spokenAny }
+let emptyListens = 0;
+let lastActivity = performance.now();
+let bootTime = Date.now();
+const maxEmptyListens = isAndroid ? 3 : 15;
+
+const t = (k) => TEXT[lang][k];
+const touch = () => { lastActivity = performance.now(); };
+
+/* ------------------------------------------------------------------ */
+/* UI helpers                                                         */
+/* ------------------------------------------------------------------ */
+function setState(s) {
+  state = s;
+  document.body.dataset.state = s;
+  const icon = $("statusIcon");
+  const label = { listening: t("listening"), thinking: t("thinking"), speaking: t("speaking"), standby: t("standby"), attract: t("welcome"), boot: "…" }[s] || "";
+  $("statusText").textContent = label;
+  icon.innerHTML =
+    s === "speaking" ? '<span class="bars"><i></i><i></i><i></i><i></i></span>'
+    : s === "thinking" ? '<span class="dots"><i></i><i></i><i></i></span>'
+    : s === "listening" ? '<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>'
+    : '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.5"/></svg>';
+  avatar.setTalking(s === "speaking");
+}
+
+function setCaption(text, kind = "") {
+  const c = $("caption");
+  c.dir = isArabic(text) ? "rtl" : "ltr";
+  c.innerHTML = "";
+  if (!text) return;
+  const span = document.createElement("span");
+  if (kind) span.className = kind;
+  // show the end of long replies
+  span.textContent = text.length > 220 ? "…" + text.slice(-220) : text;
+  c.appendChild(span);
+}
+
+let bannerTimer;
+function banner(msg, ms = 6000) {
+  const b = $("banner");
+  b.textContent = msg;
+  b.hidden = false;
+  clearTimeout(bannerTimer);
+  if (ms) bannerTimer = setTimeout(() => (b.hidden = true), ms);
+}
+
+function renderChips() {
+  const box = $("chips");
+  box.innerHTML = "";
+  box.dir = lang === "ar" ? "rtl" : "ltr";
+  for (const q of (cfg.suggestions && cfg.suggestions[lang]) || []) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = q;
+    b.addEventListener("click", () => { touch(); ask(q); });
+    box.appendChild(b);
+  }
+}
+
+function setLang(l, { restartListening = true } = {}) {
+  if (l !== "en" && l !== "ar") return;
+  const changed = l !== lang;
+  lang = l;
+  document.querySelectorAll(".lang").forEach((b) => b.classList.toggle("active", b.dataset.lang === l));
+  $("liveLabel").textContent = t("live");
+  $("typeInput").placeholder = t("typeHere");
+  $("typeInput").dir = l === "ar" ? "rtl" : "ltr";
+  $("drawerTitle").textContent = t("conversation");
+  renderChips();
+  setState(state);
+  if (state === "attract") setCaption(cfg.attractText?.[lang] || "", "hint");
+  if (changed && restartListening && state === "listening") listen();
+}
+
+function renderTranscript() {
+  const box = $("transcript");
+  box.innerHTML = "";
+  if (!history.length) {
+    const p = document.createElement("p");
+    p.className = "empty";
+    p.textContent = t("empty");
+    box.appendChild(p);
+    return;
+  }
+  for (const m of history) {
+    const d = document.createElement("div");
+    d.className = "msg " + m.role;
+    d.dir = isArabic(m.content) ? "rtl" : "ltr";
+    d.textContent = m.content;
+    box.appendChild(d);
+  }
+  box.scrollTop = box.scrollHeight;
+}
+
+/* ------------------------------------------------------------------ */
+/* Conversation flow                                                  */
+/* ------------------------------------------------------------------ */
+function startSession({ greet = true } = {}) {
+  touch();
+  if (active) { if (state === "standby" || state === "attract") listen(); return; }
+  active = true;
+  history = [];
+  emptyListens = 0;
+  avatar.materialize();
+  if (greet && cfg.greeting?.[lang]) speakLocal(cfg.greeting[lang]);
+  else listen();
+}
+
+function endSession() {
+  turn++;
+  active = false;
+  abortCtrl?.abort();
+  abortCtrl = null;
+  reply = null;
+  speech.stopBargeIn();
+  speech.stopSpeaking();
+  speech.stopListening(true);
+  history = [];
+  renderTranscript();
+  $("typeBar").hidden = true;
+  $("btnKeyboard").classList.remove("on");
+  setLang(cfg.defaultLang === "ar" ? "ar" : "en", { restartListening: false });
+  setState("attract");
+  setCaption(cfg.attractText?.[lang] || "", "hint");
+}
+
+/** Stop whatever CaddX is doing (speaking / thinking). Keeps what was said in history. */
+function interrupt() {
+  turn++;
+  abortCtrl?.abort();
+  abortCtrl = null;
+  speech.stopBargeIn();
+  speech.stopSpeaking();
+  if (reply && !reply.local && !reply.streamDone && reply.text.trim()) {
+    history.push({ role: "assistant", content: reply.text.trim() + " …" });
+    renderTranscript();
+  }
+  reply = null;
+}
+
+function listen() {
+  if (!active) { startSession(); return; }
+  if (!speech.sttSupported) { setState("standby"); banner(t("noStt"), 0); return; }
+  speech.stopBargeIn();
+  setState("listening");
+  speech.listen(lang); // last reply stays visible until the guest starts talking
+}
+
+function standby() {
+  speech.stopListening(true);
+  setState("standby");
+}
+
+/** Speak a fixed line (greeting / error), then go back to listening. */
+function speakLocal(text) {
+  const my = ++turn;
+  reply = { turn: my, text, buffer: "", streamDone: true, local: true };
+  setCaption(text);
+  if (muted || !speech.ttsSupported) { setTimeout(() => my === turn && afterReply(), 600); return; }
+  setState("speaking");
+  for (const s of splitSentences(text, true).sentences) speech.speak(s, isArabic(s) ? "ar" : "en");
+}
+
+async function ask(text) {
+  text = (text || "").trim();
+  if (!text) return;
+  touch();
+  if (!active) { active = true; history = []; avatar.materialize(); }
+  interrupt();
+  speech.stopListening(true);
+  if (isArabic(text) && lang !== "ar") setLang("ar", { restartListening: false });
+  else if (!isArabic(text) && lang === "ar" && /[a-z]{3,}/i.test(text)) setLang("en", { restartListening: false });
+
+  history.push({ role: "user", content: text });
+  renderTranscript();
+  const my = ++turn;
+  reply = { turn: my, text: "", buffer: "", streamDone: false };
+  setState("thinking");
+  setCaption(text, "user");
+
+  abortCtrl = new AbortController();
+  let gotText = false;
+  try {
+    const apiUrl = cfg.apiBase ? cfg.apiBase.replace(/\/+$/, "") + "/api/chat" : "api/chat";
+    const res = await fetch(apiUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(cfg.kioskKey ? { "X-Caddx-Key": cfg.kioskKey } : {}) },
+      body: JSON.stringify({ messages: history }),
+      signal: abortCtrl.signal,
+    });
+    if (!res.ok || !res.body) throw new Error("HTTP " + res.status);
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    let failed = false;
+    let refused = false;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (my !== turn) { reader.cancel().catch(() => {}); return; }
+      buf += dec.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf("\n\n")) >= 0) {
+        const chunk = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        for (const line of chunk.split("\n")) {
+          if (!line.startsWith("data:")) continue;
+          let ev;
+          try { ev = JSON.parse(line.slice(5).trim()); } catch { continue; }
+          if (ev.type === "text") { gotText = true; onReplyText(my, ev.text); }
+          else if (ev.type === "error") failed = true;
+          else if (ev.type === "refusal") refused = true;
+        }
+      }
+    }
+    if (my !== turn) return;
+    if (!gotText) {
+      // nothing usable came back
+      history.pop();
+      renderTranscript();
+      speakLocal(refused ? t("refusal") : t("netError"));
+      if (failed) console.warn("[caddx] server reported an error");
+      return;
+    }
+    onReplyDone(my);
+  } catch (err) {
+    if (my !== turn) return; // interrupted on purpose
+    console.warn("[caddx] chat failed:", err);
+    if (gotText) { onReplyDone(my); return; }
+    history.pop();
+    renderTranscript();
+    speakLocal(t("netError"));
+  } finally {
+    if (my === turn) abortCtrl = null;
+  }
+}
+
+function cleanForSpeech(s) {
+  return s
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/[*_#`~>|\[\]{}]/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+/** Split streamed text into speakable sentences. Returns {sentences, rest}. */
+function splitSentences(text, flushAll = false) {
+  const out = [];
+  const re = /[^.!?؟…\n]*[.!?؟…]+["'”’)]*(\s+|$)|[^\n]*\n+/g;
+  let last = 0;
+  let m;
+  let pending = "";
+  while ((m = re.exec(text)) && m[0].length) {
+    if (!flushAll && m.index + m[0].length === text.length && !/\s$/.test(m[0])) break; // may be mid-sentence ("3.5")
+    pending += m[0];
+    last = m.index + m[0].length;
+    if (pending.trim().length >= 18) { out.push(pending.trim()); pending = ""; }
+  }
+  let rest = pending + text.slice(last);
+  if (flushAll && rest.trim()) { out.push(rest.trim()); rest = ""; }
+  return { sentences: out.map(cleanForSpeech).filter(Boolean), rest };
+}
+
+function onReplyText(my, delta) {
+  if (!reply || reply.turn !== my) return;
+  reply.text += delta;
+  reply.buffer += delta;
+  setCaption(reply.text);
+  if (muted || !speech.ttsSupported) return;
+  const { sentences, rest } = splitSentences(reply.buffer);
+  reply.buffer = rest;
+  for (const s of sentences) {
+    if (state !== "speaking") setState("speaking");
+    speech.speak(s, isArabic(s) ? "ar" : "en");
+  }
+}
+
+function onReplyDone(my) {
+  if (!reply || reply.turn !== my) return;
+  reply.streamDone = true;
+  history.push({ role: "assistant", content: reply.text.trim() });
+  renderTranscript();
+  if (muted || !speech.ttsSupported) { afterReply(); return; }
+  const { sentences } = splitSentences(reply.buffer, true);
+  reply.buffer = "";
+  for (const s of sentences) {
+    if (state !== "speaking") setState("speaking");
+    speech.speak(s, isArabic(s) ? "ar" : "en");
+  }
+  if (!speech.isSpeaking) afterReply();
+}
+
+function afterReply() {
+  speech.stopBargeIn();
+  reply = null;
+  touch();
+  if (!active) return;
+  emptyListens = 0;
+  listen();
+}
+
+/* ------------------------------------------------------------------ */
+/* Speech events                                                      */
+/* ------------------------------------------------------------------ */
+speech.on("tts-start", () => {
+  if (state !== "speaking" && reply) setState("speaking");
+  // Allow the guest to interrupt by talking (like a phone call).
+  if (active) speech.startBargeIn();
+});
+speech.on("tts-word", () => avatar.pulse());
+speech.on("tts-idle", () => {
+  if (reply && reply.streamDone) afterReply();
+});
+speech.on("tts-blocked", () => {
+  // Browser blocked audio until someone touches the screen.
+  $("startOverlay").hidden = false;
+});
+speech.on("barge-in", () => {
+  if (state !== "speaking") return;
+  touch();
+  interrupt();
+  listen();
+});
+
+speech.on("stt-speech", touch);
+speech.on("stt-partial", (text) => {
+  touch();
+  if (state === "listening") setCaption(text, "user");
+});
+speech.on("stt-final", (text) => {
+  touch();
+  emptyListens = 0;
+  if (state !== "listening") return;
+  if (text.replace(/[^\p{L}\p{N}]/gu, "").length < 2) return; // noise
+  ask(text);
+});
+speech.on("stt-end", ({ gotFinal }) => {
+  if (state !== "listening" || gotFinal) return;
+  emptyListens++;
+  const someoneThere = presence && presence.seenWithin(3000);
+  if (emptyListens >= maxEmptyListens && !someoneThere) { standby(); return; }
+  if (emptyListens >= maxEmptyListens * 4) { standby(); return; } // avoid endless beeping
+  setTimeout(() => { if (state === "listening") speech.listen(lang); }, 250);
+});
+let netRetry = 0;
+speech.on("stt-error", (code) => {
+  if (code === "no-speech" || code === "aborted") return; // stt-end handles retries
+  if (code === "not-allowed" || code === "service-not-allowed") { banner(t("micBlocked"), 0); standby(); return; }
+  if (code === "audio-capture") { banner(t("noMic"), 10000); standby(); return; }
+  if (code === "not-supported") { banner(t("noStt"), 0); standby(); return; }
+  if (code === "network") {
+    banner(t("sttNetwork"), 4000);
+    netRetry++;
+    if (netRetry > 5) { netRetry = 0; standby(); }
+    return;
+  }
+  console.warn("[caddx] speech recognition error:", code);
+});
+
+/* ------------------------------------------------------------------ */
+/* Buttons                                                            */
+/* ------------------------------------------------------------------ */
+$("btnMic").addEventListener("click", () => {
+  touch();
+  $("banner").hidden = true;
+  if (state === "attract" || !active) return startSession();
+  if (state === "listening") return standby();
+  if (state === "speaking" || state === "thinking") { interrupt(); return listen(); }
+  listen();
+});
+$("btnCall").addEventListener("click", () => (active ? endSession() : startSession()));
+$("btnBack").addEventListener("click", () => endSession());
+$("btnMute").addEventListener("click", () => {
+  muted = !muted;
+  $("btnMute").classList.toggle("muted", muted);
+  if (muted && speech.isSpeaking) {
+    speech.stopSpeaking();
+    speech.stopBargeIn();
+    if (reply && reply.streamDone) afterReply();
+  }
+});
+$("btnKeyboard").addEventListener("click", () => {
+  touch();
+  const bar = $("typeBar");
+  bar.hidden = !bar.hidden;
+  $("btnKeyboard").classList.toggle("on", !bar.hidden);
+  if (!bar.hidden) {
+    if (state === "listening") standby();
+    $("typeInput").focus();
+  }
+});
+$("typeBar").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const v = $("typeInput").value;
+  $("typeInput").value = "";
+  $("typeInput").blur();
+  ask(v);
+});
+$("btnChat").addEventListener("click", () => { renderTranscript(); $("drawer").hidden = false; });
+$("btnCloseDrawer").addEventListener("click", () => ($("drawer").hidden = true));
+document.querySelectorAll(".lang").forEach((b) => b.addEventListener("click", () => { touch(); setLang(b.dataset.lang); }));
+
+// Kiosk hardening: no context menu, no pinch zoom, no accidental selection.
+document.addEventListener("contextmenu", (e) => e.preventDefault());
+document.addEventListener("gesturestart", (e) => e.preventDefault());
+document.addEventListener("pointerdown", touch, { passive: true });
+
+/* ------------------------------------------------------------------ */
+/* Boot                                                               */
+/* ------------------------------------------------------------------ */
+async function keepAwake() {
+  try { if ("wakeLock" in navigator) await navigator.wakeLock.request("screen"); } catch {}
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") keepAwake(); });
+
+async function startCamera() {
+  if (!cfg.camera?.enabled) return;
+  presence = new Presence(cfg.camera, $("camVideo"));
+  try {
+    const mode = await presence.start();
+    console.info("[caddx] presence detection:", mode);
+    if (cfg.camera.showPreview) $("camWrap").hidden = false;
+    presence.on("seen", (seen) => $("camWrap").classList.toggle("seen", seen));
+    presence.on("arrive", () => {
+      if (!cfg.camera.autoGreet) return;
+      if (!active) startSession();
+      else if (state === "standby") listen();
+    });
+    presence.on("leave", () => {
+      // Guest walked away: reset so the next person gets a fresh conversation.
+      if (active && performance.now() - lastActivity > 8000) endSession();
+    });
+  } catch (err) {
+    console.warn("[caddx] camera unavailable:", err);
+    presence = null;
+    banner(t("camBlocked"), 8000);
+  }
+}
+
+async function warmUpMic() {
+  // Ask for microphone permission once at start so it never interrupts a conversation.
+  if (speech.kind !== "web" || !navigator.mediaDevices?.getUserMedia) return;
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+    s.getTracks().forEach((tr) => tr.stop());
+  } catch (err) {
+    if (err && err.name === "NotAllowedError") banner(t("micBlocked"), 0);
+    else if (err && err.name === "NotFoundError") banner(t("noMic"), 0);
+  }
+}
+
+let started = false;
+async function begin() {
+  if (started) return;
+  started = true;
+  $("startOverlay").hidden = true;
+  speech.unlock();
+  await warmUpMic();
+  await startCamera();
+  setState("attract");
+  setCaption(cfg.attractText?.[lang] || "", "hint");
+  avatar.materialize();
+}
+
+// Every few seconds: end abandoned conversations, nightly refresh.
+setInterval(() => {
+  const idle = performance.now() - lastActivity;
+  if (active && (state === "standby" || state === "listening")) {
+    const someoneThere = presence && presence.seenWithin(5000);
+    if (!someoneThere && idle > 60000) endSession();
+    if (someoneThere && state === "standby" && idle > 180000) endSession();
+  }
+  const h = cfg.nightlyReloadHour;
+  if (h != null && !active && new Date().getHours() === h && Date.now() - bootTime > 2 * 3600 * 1000) location.reload();
+}, 5000);
+
+(async function boot() {
+  setLang(lang, { restartListening: false });
+  setState("boot");
+  keepAwake();
+  avatar.init().catch(() => {});
+  avatar.materialize();
+  if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
+
+  const params = new URLSearchParams(location.search);
+  const kioskLaunch = params.get("kiosk") === "1" || speech.kind === "native";
+  // Browsers only allow sound after a touch. The Windows launcher and the Android
+  // app remove that limit, so they start immediately; otherwise ask for one tap.
+  const overlay = $("startOverlay");
+  overlay.addEventListener("click", () => { overlay.hidden = true; if (!started) begin(); else speech.unlock(); });
+  if (kioskLaunch) begin();
+  else overlay.hidden = false;
+})();
