@@ -15,7 +15,7 @@ const isAndroid = /Android/i.test(navigator.userAgent);
 
 const TEXT = {
   en: {
-    connecting: "Connecting…", live: "Live", listening: "Listening…", thinking: "Thinking…", speaking: "Speaking", ready: "Tap to talk",
+    connecting: "Connecting…", liveFail: "Live avatar could not connect, using the photo", live: "Live", listening: "Listening…", thinking: "Thinking…", speaking: "Speaking", ready: "Tap to talk",
     welcome: "Hi there", standby: "Tap the mic to talk", conversation: "Conversation", empty: "Your conversation will appear here.",
     typeHere: "Type your question…",
     netError: "Sorry, I'm having trouble connecting right now. Please try again in a moment, or ask our reception team.",
@@ -27,7 +27,7 @@ const TEXT = {
     camBlocked: "Camera unavailable — tap the mic to start talking.",
   },
   ar: {
-    connecting: "جارٍ الاتصال…", live: "مباشر", listening: "أستمع إليك…", thinking: "أفكر…", speaking: "أتحدث", ready: "اضغط للتحدث",
+    connecting: "جارٍ الاتصال…", liveFail: "تعذر اتصال المقدم المباشر، سيتم استخدام الصورة", live: "مباشر", listening: "أستمع إليك…", thinking: "أفكر…", speaking: "أتحدث", ready: "اضغط للتحدث",
     welcome: "مرحباً", standby: "اضغط على الميكروفون للتحدث", conversation: "المحادثة", empty: "ستظهر محادثتك هنا.",
     typeHere: "اكتب سؤالك…",
     netError: "عذراً، أواجه مشكلة في الاتصال حالياً. يرجى المحاولة بعد قليل، أو التوجه إلى فريق الاستقبال.",
@@ -194,6 +194,8 @@ function connectLive() {
     .catch((err) => {
       if (/HTTP 404/.test(err.message)) liveDisabled = true; // not configured on the server
       console.warn("[caddx] live avatar unavailable, using photo avatar:", err.message);
+      // Show the reason on screen so staff can see why the live presenter is missing.
+      if (err.message !== "superseded") banner(t("liveFail") + " — " + err.message, 10000);
       live.stop();
       return false;
     })
@@ -432,6 +434,7 @@ if (live) {
   });
   live.on("speak-failed", (text) => {
     console.warn("[caddx] live avatar did not speak, using backup voice");
+    banner(t("liveFail") + " — the avatar did not start speaking", 10000);
     useBase();
     live.stop();
     if (!active || muted) { if (reply?.streamDone) afterReply(); return; }
