@@ -7,6 +7,7 @@
 import { createSpeech, isArabic, SpeechRouter, VoiceWake } from "./speech.js";
 import { LiveAvatarEngine } from "./liveavatar.js";
 import { CloudSpeech } from "./cloudvoice.js";
+import { runSelfTest } from "./selftest.js";
 import { Presence } from "./presence.js";
 import { Avatar } from "./avatar.js";
 
@@ -754,6 +755,10 @@ $("typeBar").addEventListener("submit", (e) => {
 });
 $("btnChat").addEventListener("click", () => { renderTranscript(); $("drawer").hidden = false; });
 $("btnCloseDrawer").addEventListener("click", () => ($("drawer").hidden = true));
+$("btnSelfTest").addEventListener("click", () => {
+  $("drawer").hidden = true;
+  runSelfTest({ cfg, presence, stopConversation: () => { if (active) endSession(); speech.stopListening(true); wakeOn = false; } });
+});
 document.querySelectorAll(".lang").forEach((b) => b.addEventListener("click", () => { touch(); setLang(b.dataset.lang); }));
 
 // Kiosk hardening: no context menu, no pinch zoom, no accidental selection.
@@ -820,6 +825,9 @@ async function begin() {
   setCaption(cfg.attractText?.[lang] || "", "hint");
   avatar.materialize();
   warmUp();
+  if (new URLSearchParams(location.search).get("selftest") === "1") {
+    setTimeout(() => runSelfTest({ cfg, presence, stopConversation: () => { speech.stopListening(true); wakeOn = false; } }), 1500);
+  }
 }
 
 // While nobody is talking to CaddX, now and then he does a short silent "talking" moment

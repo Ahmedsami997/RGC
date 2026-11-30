@@ -373,3 +373,20 @@ html[dir="rtl"] .chips, html[dir="rtl"] .caption { direction: rtl; }
 
 /* Light mode: switch between the presenter videos instantly (no fade = less GPU work). */
 .lite .avatar video { transition: none !important; }
+
+/* ---------- self-test ---------- */
+.selftest-btn { margin: 1vh auto 0; display: block; padding: 1.4vh 3vh; border-radius: 99px; background: var(--panel-2); color: var(--chip-text); font-size: clamp(14px, 2vh, 24px); }
+.selftest { position: fixed; inset: 0; z-index: 60; background: rgba(2, 8, 4, .94); display: grid; place-items: center; padding: 3vh; }
+.st-card { width: min(92vw, 900px); max-height: 92vh; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 2.4vh; padding: 3vh 4vh; }
+.st-card h2 { margin: 0 0 2vh; font-size: clamp(20px, 3.2vh, 36px); }
+.st-steps { margin: 0; padding-left: 0; list-style: none; display: flex; flex-direction: column; gap: 1.4vh; font-size: clamp(15px, 2.2vh, 26px); }
+.st-steps li { padding: 1.2vh 1.6vh; border-radius: 1.2vh; background: rgba(255,255,255,.04); }
+.st-steps li.ok { border-left: 6px solid #6cc046; } .st-steps li.bad { border-left: 6px solid var(--danger); } .st-steps li.warn { border-left: 6px solid #e2b33c; }
+.st-res { display: block; color: var(--muted); margin-top: .4vh; user-select: text; -webkit-user-select: text; }
+.st-meter { margin: 2vh 0 1vh; height: 3vh; background: #0b1a10; border-radius: 1.5vh; position: relative; overflow: hidden; }
+.st-bar { height: 100%; width: 0; background: linear-gradient(90deg, #4f9a31, #a3ec7a); transition: width .05s; }
+.st-db { position: absolute; right: 1.5vh; top: 50%; transform: translateY(-50%); font-size: clamp(12px, 1.8vh, 20px); }
+.st-heard { font-size: clamp(16px, 2.4vh, 28px); color: var(--text); }
+.st-actions { display: flex; gap: 2vh; justify-content: flex-end; margin-top: 2vh; }
+.st-actions button { padding: 1.4vh 3.4vh; border-radius: 99px; background: var(--green); color: #062010; font-size: clamp(15px, 2.2vh, 26px); }
+.st-actions .st-close { background: var(--panel-2); color: var(--text); }
