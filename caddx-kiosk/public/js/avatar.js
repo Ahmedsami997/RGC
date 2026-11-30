@@ -59,7 +59,15 @@ export class Avatar {
   }
 
   reload(v) {
+    // Show the photo while the video reloads (never Android's grey placeholder).
+    this.el.classList.add("video-loading");
     const t = v.currentTime;
+    const ready = () => {
+      v.removeEventListener("playing", ready);
+      this.el.classList.remove("video-loading");
+    };
+    v.addEventListener("playing", ready);
+    setTimeout(ready, 8000); // never leave the photo on forever
     v.load();
     try { v.currentTime = t; } catch {}
     this.kick(v);
@@ -76,9 +84,10 @@ export class Avatar {
       if (v.paused) this.kick(v);
       const prev = last.get(v);
       last.set(v, v.currentTime);
-      if (prev !== undefined && Math.abs(v.currentTime - prev) < 0.01) {
+      if (prev !== undefined && Math.abs(v.currentTime - prev) < 0.01 && !v.seeking) {
         stuck++;
-        if (stuck >= 3) { // ~6 s without moving
+        if (stuck === 2) this.kick(v); // gentle nudge first
+        if (stuck >= 5) { // ~10 s without moving: reload
           stuck = 0;
           reloads++;
           this.reload(v);
