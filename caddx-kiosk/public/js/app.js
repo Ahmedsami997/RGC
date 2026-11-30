@@ -256,7 +256,9 @@ function wakeListen() {
   if (!cfg.wake || cfg.wake.enabled === false || wakeBlocked) return;
   if (!(state === "attract" || state === "standby")) return;
   if (speech.active !== baseSpeech || !started) return;
-  if (baseSpeech.sttSupported && baseSpeech.kind !== "cloud") {
+  // Listen for the actual words ("Hi CaddX") - with the cloud voice too, so the wake word
+  // works even when the camera doesn't see the guest.
+  if (baseSpeech.sttSupported) {
     wakeOn = true;
     speech.listen(cfg.wake.lang || "en");
     return;
@@ -639,6 +641,7 @@ speech.on("stt-partial", (text) => {
 });
 speech.on("stt-final", (text) => {
   if (state === "attract" || state === "standby") {
+    if (performance.now() < wakeCooldownUntil) return; // just said goodbye
     const w = matchWake(text);
     if (w) onWake(w.rest);
     return;

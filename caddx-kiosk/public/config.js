@@ -10,8 +10,8 @@ window.CADDX_CONFIG = {
 
   // Spoken greeting when a guest walks up (camera) or taps the mic.
   greeting: {
-    en: "Hello and welcome to Royal Golf Club! I'm CaddX, your golf assistant. How can I help you today?",
-    ar: "أهلاً وسهلاً بك في نادي الغولف الملكي! أنا كادكس، مساعدك في الغولف. كيف أقدر أساعدك اليوم؟",
+    en: "Hi! I'm CaddX. How can I help you?",
+    ar: "أهلاً! أنا كادكس. كيف أقدر أساعدك؟",
   },
   // Text shown while nobody is in front of the screen.
   attractText: {
