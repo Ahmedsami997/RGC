@@ -23,15 +23,80 @@ export class Avatar {
     };
     const [a, b] = await Promise.all([ok(this.cfg.idle), ok(this.cfg.talking)]);
     if (a && b) {
+      for (const v of [this.idle, this.talk]) {
+        v.muted = true;
+        v.loop = true;
+        v.playsInline = true;
+        v.hidden = false;
+        // Recover by itself if the screen pauses or stalls the video.
+        v.addEventListener("pause", () => { if (this.wantPlaying(v)) setTimeout(() => this.kick(v), 300); });
+        v.addEventListener("stalled", () => this.kick(v));
+        v.addEventListener("error", () => setTimeout(() => this.reload(v), 1000));
+      }
       this.idle.src = this.cfg.idle;
       this.talk.src = this.cfg.talking;
-      this.idle.hidden = false;
-      this.talk.hidden = false;
       this.talk.style.opacity = "0";
-      await this.idle.play().catch(() => {});
-      this.img.style.visibility = "hidden";
+      // Show the video only once it really plays; until then the moving photo stays visible.
+      this.idle.addEventListener("playing", () => this.el.classList.add("video-ok"));
       this.hasVideo = true;
+      this.talking = false;
+      this.kick(this.idle);
+      this.startWatchdog();
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") this.kick(this.talking ? this.talk : this.idle);
+      });
     }
+  }
+
+  wantPlaying(v) {
+    return v === this.idle || (v === this.talk && this.talking);
+  }
+
+  kick(v) {
+    if (!this.wantPlaying(v)) return;
+    const p = v.play();
+    if (p && p.catch) p.catch(() => {});
+  }
+
+  reload(v) {
+    const t = v.currentTime;
+    v.load();
+    try { v.currentTime = t; } catch {}
+    this.kick(v);
+  }
+
+  /** Every 2 s: make sure the presenter video is really moving; restart / reload it if not. */
+  startWatchdog() {
+    const last = new Map();
+    let stuck = 0, reloads = 0;
+    clearInterval(this.watchdog);
+    this.watchdog = setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      const v = this.talking ? this.talk : this.idle;
+      if (v.paused) this.kick(v);
+      const prev = last.get(v);
+      last.set(v, v.currentTime);
+      if (prev !== undefined && Math.abs(v.currentTime - prev) < 0.01) {
+        stuck++;
+        if (stuck >= 3) { // ~6 s without moving
+          stuck = 0;
+          reloads++;
+          this.reload(v);
+          // Video won't play on this screen: fall back to the moving photo, keep trying.
+          if (reloads >= 3) this.el.classList.remove("video-ok");
+        }
+      } else {
+        stuck = 0;
+        if (v === this.idle && !v.paused) { reloads = 0; this.el.classList.add("video-ok"); }
+      }
+    }, 2000);
+  }
+
+  /** For diagnostics. */
+  videoStatus() {
+    if (!this.hasVideo) return "photo";
+    const v = this.talking ? this.talk : this.idle;
+    return (this.el.classList.contains("video-ok") ? "video" : "photo(video not playing)") + (v.paused ? " paused" : " playing") + " t=" + v.currentTime.toFixed(1);
   }
 
   materialize() {
@@ -42,6 +107,7 @@ export class Avatar {
 
   setTalking(on) {
     if (!this.hasVideo) return;
+    this.talking = on;
     if (on) {
       this.talk.play().catch(() => {});
       this.talk.style.opacity = "1";

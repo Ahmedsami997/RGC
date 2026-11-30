@@ -351,3 +351,11 @@ html[dir="rtl"] .chips, html[dir="rtl"] .caption { direction: rtl; }
 .lite .avatar:not(.live) { animation: breathe 4.5s ease-in-out infinite; }
 .lite body[data-state="speaking"] .avatar:not(.live) { animation: talk 2.6s ease-in-out infinite; }
 .lite .avatar.materialize:not(.live) { animation: materialize 1.2s ease-out both, breathe 4.5s 1.2s ease-in-out infinite; }
+
+/* Presenter videos are shown only while they really play (".video-ok"); otherwise the moving photo shows. */
+#avatarIdle, #avatarTalk { visibility: hidden; }
+.avatar.video-ok #avatarIdle, .avatar.video-ok #avatarTalk { visibility: visible; }
+.avatar.video-ok #avatarImg { visibility: hidden; }
+/* The videos already move: no extra CSS motion on top of them (except the entrance). */
+.avatar.video-ok:not(.materialize) { animation: none !important; }
+.avatar.video-ok.materialize { animation: materialize 1.4s cubic-bezier(.2, .7, .2, 1) both !important; }
