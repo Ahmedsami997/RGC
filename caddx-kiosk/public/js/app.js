@@ -580,7 +580,9 @@ speech.on("tts-unavailable", () => {
 speech.on("tts-start", () => {
   if (state !== "speaking" && reply) setState("speaking");
   // Allow the guest to interrupt by talking (like a phone call).
-  if (active) speech.startBargeIn();
+  // Interrupting by voice is off by default: CaddX always finishes his answer
+  // (tap the mic to stop him). Turn on with voice.bargeIn: true in config.js.
+  if (active && cfg.voice?.bargeIn === true) speech.startBargeIn();
 });
 speech.on("tts-word", () => avatar.pulse());
 speech.on("tts-idle", () => {
@@ -591,7 +593,7 @@ speech.on("tts-blocked", () => {
   $("startOverlay").hidden = false;
 });
 speech.on("barge-in", () => {
-  if (state !== "speaking") return;
+  if (state !== "speaking" || cfg.voice?.bargeIn !== true) return;
   touch();
   interrupt();
   listen();
