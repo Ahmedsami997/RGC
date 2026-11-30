@@ -26,6 +26,7 @@ const TEXT = {
     micBusy: "The microphone is being used by another app on this screen. Close it (e.g. the meeting app) — retrying…",
     noStt: "This screen can't recognise speech by itself. Add ELEVENLABS_API_KEY in Vercel (Settings → Environment Variables) and redeploy — meanwhile, tap the keyboard to type.",
     sttNetwork: "Voice recognition needs an internet connection. Retrying…",
+    goodbye: "You're welcome! Enjoy your day at Royal Golf Club.",
     noTts: "This screen has no built-in voice, so CaddX speaks through the live presenter only.",
     camBlocked: "Camera unavailable — tap the mic to start talking.",
   },
@@ -40,6 +41,7 @@ const TEXT = {
     micBusy: "الميكروفون مستخدم من تطبيق آخر على الشاشة. أغلق ذلك التطبيق — جارٍ إعادة المحاولة…",
     noStt: "هذه الشاشة لا تتعرف على الكلام بنفسها. أضف ELEVENLABS_API_KEY في Vercel ثم أعد النشر — وحتى ذلك الحين اضغط على لوحة المفاتيح للكتابة.",
     sttNetwork: "التعرف على الصوت يحتاج اتصالاً بالإنترنت. جارٍ إعادة المحاولة…",
+    goodbye: "العفو! أتمنى لك يوماً ممتعاً في نادي الغولف الملكي.",
     noTts: "لا يوجد صوت مدمج في هذه الشاشة، لذلك يتحدث كادكس عبر المقدم المباشر فقط.",
     camBlocked: "الكاميرا غير متاحة — اضغط على الميكروفون لبدء التحدث.",
   },
@@ -221,6 +223,22 @@ function renderTranscript() {
 /* ------------------------------------------------------------------ */
 /* Conversation flow                                                  */
 /* ------------------------------------------------------------------ */
+/* ---------- "thank you" / "bye": end the conversation ---------- */
+const CLOSING = /^(?:(?:ok(?:ay)?|great|perfect|cool|alright|no)[\s,.!]+)?(?:thank(?:s| you)(?: (?:so|very) much)?(?: for (?:your|the) help)?|that'?s all|that is all|(?:good)?\s?bye(?: bye)?|see you(?: later)?|no thanks?|nothing else|i'?m (?:good|done)|stop|شكرا|شكراً|شكرًا|مشكور|يعطيك العافية|الله يعطيك العافية|مع السلامة|خلاص|بس كذا|تمام شكرا|توقف)(?:[\s,.!؟]+(?:caddx|caddie|caddy|كادكس|very much|a lot|جزيلا|جزيلاً))*[\s,.!؟]*$/i;
+function isClosing(text) {
+  const t = (text || "").trim();
+  return t.split(/\s+/).length <= 7 && CLOSING.test(t);
+}
+let endAfterSpeaking = false;
+let wakeCooldownUntil = 0;
+function sayGoodbye(text) {
+  if (isArabic(text) && lang !== "ar") setLang("ar", { restartListening: false });
+  history.push({ role: "user", content: text });
+  renderTranscript();
+  endAfterSpeaking = true;
+  speakLocal(t("goodbye"));
+}
+
 /* ---------- warm-up: wake the server before the first question ---------- */
 let lastWarm = 0;
 function warmUp() {
@@ -248,7 +266,7 @@ function wakeListen() {
   voiceWake.start(() => {
     if (!(state === "attract" || state === "standby")) return;
     const someoneThere = !presence || presence.seenWithin(5000);
-    if (someoneThere) onWake("");
+    if (someoneThere && performance.now() > wakeCooldownUntil) onWake("");
   }).then((ok) => {
     // Microphone not available right now (missing / used by another app): try again later.
     if (!ok) setTimeout(() => { if (state === "attract" || state === "standby") wakeListen(); }, 15000);
@@ -324,6 +342,7 @@ async function startSession({ greet = true, first = "" } = {}) {
 
 function endSession() {
   turn++;
+  endAfterSpeaking = false;
   active = false;
   if (live) { useBase(); live.stop(); } // stop the paid avatar session right away
   abortCtrl?.abort();
@@ -405,6 +424,8 @@ async function ask(text) {
   }
   interrupt();
   speech.stopListening(true);
+  // "Thank you" / "bye" (spoken or typed) ends the conversation politely.
+  if (isClosing(text)) { sayGoodbye(text); return; }
   if (isArabic(text) && lang !== "ar") setLang("ar", { restartListening: false });
   else if (!isArabic(text) && lang === "ar" && /[a-z]{3,}/i.test(text)) setLang("en", { restartListening: false });
 
@@ -529,6 +550,13 @@ function onReplyDone(my) {
 
 function afterReply() {
   speech.stopBargeIn();
+  if (endAfterSpeaking) {
+    endAfterSpeaking = false;
+    wakeCooldownUntil = performance.now() + (cfg.wake?.cooldownMs ?? 15000); // don't wake up again straight away
+    reply = null;
+    endSession();
+    return;
+  }
   reply = null;
   touch();
   if (!active) return;
@@ -615,10 +643,19 @@ speech.on("stt-final", (text) => {
     if (w) onWake(w.rest);
     return;
   }
+  if (state !== "listening") return;
+  const relisten = () => setTimeout(() => { if (state === "listening") speech.listen(lang); }, 200);
+  if (text.replace(/[^\p{L}\p{N}]/gu, "").length < 2) { relisten(); return; } // noise
+  // Only accept speech while someone is actually in front of the screen (camera sees a face).
+  const tappedRecently = performance.now() - lastTapAt < 20000; // someone touched the screen = someone is there
+  if (cfg.voice?.requireFace !== false && presence && presence.mode === "face" && !presence.seenWithin(6000) && !tappedRecently) {
+    console.info("[caddx] ignored speech with nobody in front of the screen:", text);
+    lastIssue = "ignored speech (no one in front)";
+    relisten();
+    return;
+  }
   touch();
   emptyListens = 0;
-  if (state !== "listening") return;
-  if (text.replace(/[^\p{L}\p{N}]/gu, "").length < 2) return; // noise
   ask(text);
 });
 speech.on("stt-end", ({ gotFinal }) => {
@@ -719,7 +756,8 @@ document.querySelectorAll(".lang").forEach((b) => b.addEventListener("click", ()
 // Kiosk hardening: no context menu, no pinch zoom, no accidental selection.
 document.addEventListener("contextmenu", (e) => e.preventDefault());
 document.addEventListener("gesturestart", (e) => e.preventDefault());
-document.addEventListener("pointerdown", touch, { passive: true });
+let lastTapAt = 0;
+document.addEventListener("pointerdown", () => { touch(); lastTapAt = performance.now(); }, { passive: true });
 
 /* ------------------------------------------------------------------ */
 /* Boot                                                               */

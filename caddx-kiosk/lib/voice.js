@@ -9,7 +9,9 @@
 
 const API = "https://api.elevenlabs.io";
 const TTS_MODEL = () => process.env.ELEVENLABS_TTS_MODEL || "eleven_flash_v2_5"; // fastest, supports Arabic
-const STT_MODEL = () => process.env.ELEVENLABS_STT_MODEL || "scribe_v2";
+const STT_MODEL = () => process.env.ELEVENLABS_STT_MODEL || "scribe_v3"; // most accurate; falls back to scribe_v2
+// Words the recogniser should expect (improves accuracy for names and golf terms).
+const KEYTERMS = ["CaddX", "Royal Golf Club", "Montgomerie", "Wee Monty", "tee time", "Riffa", "Links", "Slice", "Café T", "Repartee", "Hickory's", "padel", "TrackMan", "handicap", "birdie", "كادكس", "نادي الغولف الملكي"];
 
 export function voiceEnabled() {
   return Boolean(process.env.ELEVENLABS_API_KEY);
@@ -122,11 +124,12 @@ export async function sttHandler(req, res) {
   if (!audio.length) return json(res, 400, { error: "audio required" });
   const type = (req.headers["content-type"] || "audio/webm").split(";")[0];
   const ext = type.includes("ogg") ? "ogg" : type.includes("mp4") || type.includes("aac") ? "m4a" : type.includes("wav") ? "wav" : "webm";
-  const send = async (model) => {
+  const send = async (model, withTerms) => {
     const form = new FormData();
     form.append("model_id", model);
     form.append("file", new Blob([audio], { type }), `speech.${ext}`);
     form.append("tag_audio_events", "false");
+    if (withTerms) for (const k of KEYTERMS) form.append("keyterms", k);
     return fetch(`${API}/v1/speech-to-text`, {
       method: "POST",
       headers: { "xi-api-key": process.env.ELEVENLABS_API_KEY },
@@ -135,15 +138,24 @@ export async function sttHandler(req, res) {
     });
   };
   try {
-    let r = await send(STT_MODEL());
-    if ((r.status === 400 || r.status === 422) && STT_MODEL() !== "scribe_v2") r = await send("scribe_v2");
+    // Best first (newest model + key terms); fall back step by step if the API rejects an option.
+    const bad = (x) => x.status === 400 || x.status === 422;
+    let r = await send(STT_MODEL(), true);
+    if (bad(r)) r = await send(STT_MODEL(), false);
+    if (bad(r) && STT_MODEL() !== "scribe_v2") r = await send("scribe_v2", false);
     const data = await r.json().catch(() => ({}));
     if (!r.ok) {
       console.error("[caddx] ElevenLabs STT error:", r.status, JSON.stringify(data).slice(0, 300));
       return json(res, 502, { error: "stt", status: r.status });
     }
     const code = String(data.language_code || "").toLowerCase();
-    return json(res, 200, { text: String(data.text || "").trim(), lang: code.startsWith("ar") ? "ar" : "en" });
+    const known = code.startsWith("ar") ? "ar" : code.startsWith("en") ? "en" : "other";
+    return json(res, 200, {
+      text: String(data.text || "").trim(),
+      lang: known === "ar" ? "ar" : "en",
+      langDetected: known, // "other" = not English/Arabic (usually noise) - the kiosk ignores it
+      langProb: typeof data.language_probability === "number" ? data.language_probability : null,
+    });
   } catch (err) {
     console.error("[caddx] STT failed:", err?.message || err);
     return json(res, 502, { error: "stt-unreachable" });

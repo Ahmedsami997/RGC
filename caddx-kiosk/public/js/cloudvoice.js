@@ -8,6 +8,15 @@
 
 import { Emitter } from "./speech.js";
 
+// Phrases speech recognisers typically "hear" in background noise. Only treated as noise
+// when the sound was short; a clear "thank you" from a guest still counts.
+const NOISE_PHRASES = /^(?:thank you\.?|thanks for watching\.?|you\.?|bye\.?|okay\.?|ok\.?|hmm+\.?|uh+\.?|um+\.?|so\.?|\.+|…|شكرا\.?|شكراً\.?)$/i;
+function looksLikeNoise(text, voicedMs) {
+  const t = text.trim();
+  if (t.replace(/[^\p{L}\p{N}]/gu, "").length < 2) return true;
+  return NOISE_PHRASES.test(t) && voicedMs < 700;
+}
+
 export class CloudSpeech extends Emitter {
   constructor(cfg) {
     super();
@@ -80,6 +89,10 @@ export class CloudSpeech extends Emitter {
     const tok = {};
     this.cur = tok;
     this.listening = true;
+    const sinceSpoke = performance.now() - (this.lastSpokeAt || 0);
+    const quietGap = this.cfg.voice?.afterSpeakMs ?? 700;
+    if (sinceSpoke < quietGap) await new Promise((r) => setTimeout(r, quietGap - sinceSpoke));
+    if (this.cur !== tok) return;
     if (!(await this.mic()) || this.cur !== tok) return;
 
     const types = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"];
@@ -93,8 +106,10 @@ export class CloudSpeech extends Emitter {
 
     const hist = [];
     const t0 = performance.now();
-    let speechAt = 0, loudSince = 0, quietSince = 0;
-    const startDb = this.cfg.voice?.speechDb ?? 10; // above room noise = speech
+    let speechAt = 0, loudSince = 0, quietSince = 0, voicedMs = 0;
+    const startDb = this.cfg.voice?.speechDb ?? 12; // above room noise = speech
+    const minDb = this.cfg.voice?.minSpeechLevelDb ?? -46; // ignore very quiet sounds (far away / noise)
+    const minVoicedMs = this.cfg.voice?.minVoicedMs ?? 450; // real speech lasts at least this long
     const silenceMs = this.cfg.voice?.endSilenceMs ?? 750; // pause that ends a sentence
     const noSpeechMs = this.cfg.voice?.noSpeechMs ?? 8000;
     const maxMs = 15000;
@@ -106,13 +121,16 @@ export class CloudSpeech extends Emitter {
       rec.onstop = async () => {
         if (this.cur !== tok) return;
         this.cur = null;
-        if (!send) { this.emit("stt-end", { gotFinal: false }); return; }
+        if (!send || voicedMs < minVoicedMs) { this.emit("stt-end", { gotFinal: false }); return; } // a noise, not speech
         const blob = new Blob(chunks, { type: rec.mimeType || mimeType || "audio/webm" });
         this.emit("stt-partial", "…");
         try {
           const r = await fetch(this.api("stt"), { method: "POST", headers: this.headers({ "Content-Type": blob.type }), body: blob });
           const data = r.ok ? await r.json() : {};
-          const text = (data.text || "").replace(/\(.*?\)|\[.*?\]/g, "").trim(); // drop "(music)" style tags
+          let text = (data.text || "").replace(/\(.*?\)|\[.*?\]/g, "").trim(); // drop "(music)" style tags
+          // Noise is often "heard" as another language or as a stock phrase: ignore those.
+          if (data.langDetected === "other") text = "";
+          if (text && looksLikeNoise(text, voicedMs)) text = "";
           if (text) this.emit("stt-final", text);
           this.emit("stt-end", { gotFinal: Boolean(text) });
         } catch {
@@ -131,14 +149,14 @@ export class CloudSpeech extends Emitter {
         hist.push(db);
         if (hist.length > 40) hist.shift();
         const floor = [...hist].sort((a, b) => a - b)[Math.floor(hist.length * 0.3)];
-        if (now - t0 > 300 && db > floor + startDb && db > -50) {
+        if (now - t0 > 300 && db > floor + startDb && db > minDb) {
           if (!loudSince) loudSince = now;
-          if (now - loudSince > 150) { speechAt = now; this.floor = floor; this.emit("stt-speech"); }
+          if (now - loudSince > 250) { speechAt = now; voicedMs = now - loudSince; this.floor = floor; this.emit("stt-speech"); }
         } else loudSince = 0;
         if (!speechAt && now - t0 > noSpeechMs) finish(false);
       } else {
         if (db < this.floor + startDb * 0.5) { if (!quietSince) quietSince = now; }
-        else quietSince = 0;
+        else { quietSince = 0; if (db > minDb) voicedMs += 50; }
         if ((quietSince && now - quietSince > silenceMs) || now - speechAt > maxMs) finish(true);
       }
     }, 50);
@@ -181,7 +199,7 @@ export class CloudSpeech extends Emitter {
 
   async playNext() {
     const item = this.queue.shift();
-    if (!item) { this.playing = null; this.emit("tts-idle"); return; }
+    if (!item) { this.playing = null; this.lastSpokeAt = performance.now(); this.emit("tts-idle"); return; }
     this.playing = item;
     let url;
     try { url = await item.audio; } catch { url = null; }
