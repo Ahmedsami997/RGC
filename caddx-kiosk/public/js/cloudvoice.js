@@ -130,10 +130,15 @@ export class CloudSpeech extends Emitter {
 
       const v = this.cfg.voice || {};
       const wake = Boolean(opts.wake);
-      const startDb = wake ? (v.wakeSpeechDb ?? 9) : (v.speechDb ?? 10); // louder than the room by
-      const minDb = wake ? (v.wakeMinLevelDb ?? -56) : (v.minSpeechLevelDb ?? -52); // absolute minimum level
-      const startMs = wake ? 150 : 200; // voice must last this long to count as speech starting
-      const minVoicedMs = wake ? (v.wakeMinVoicedMs ?? 250) : (v.minVoicedMs ?? 350);
+      const startDb = wake ? (v.wakeSpeechDb ?? 7) : (v.speechDb ?? 7); // louder than the room by
+      const minDb = wake ? (v.wakeMinLevelDb ?? -62) : (v.minSpeechLevelDb ?? -62); // absolute minimum level
+      const startMs = wake ? 150 : 150; // voice must last this long to count as speech starting
+      const minVoicedMs = wake ? (v.wakeMinVoicedMs ?? 200) : (v.minVoicedMs ?? 200);
+      // Backup "timed" listening: if the loudness detection doesn't catch the guest (some kiosk
+      // microphones report very low or flat levels), send what was recorded after a few
+      // seconds anyway and let the speech service decide whether there were words.
+      const timedMs = wake ? (v.wakeTimedMs ?? 6000) : (v.timedMs ?? 6000);
+      let peak = -200, low = 0;
       const silenceMs = v.endSilenceMs ?? 750; // pause that ends a sentence
       const noSpeechMs = wake ? 20000 : (v.noSpeechMs ?? 8000);
       const maxMs = 15000;
@@ -151,7 +156,7 @@ export class CloudSpeech extends Emitter {
         rec.onstop = async () => {
           if (this.cur !== tok) return;
           this.cur = null;
-          if (!send || voicedMs < minVoicedMs) { this.emit("stt-end", { gotFinal: false }); return; } // a noise, not speech
+          if (!send || (voicedMs < minVoicedMs && !tok.timed)) { this.emit("stt-end", { gotFinal: false }); return; } // a noise, not speech
           const blob = new Blob(chunks, { type: rec.mimeType || mimeType || "audio/webm" });
           this.emit("stt-partial", "…");
           try {
@@ -185,7 +190,10 @@ export class CloudSpeech extends Emitter {
         if (this.cur !== tok) { clearInterval(tok.timer); return; }
         if (this.ctx && this.ctx.state !== "running") this.ctx.resume().catch(() => {}); // screen may suspend audio
         const db = this.level();
+        this.lastDb = db; // for the live microphone meter
         const now = performance.now();
+        peak = Math.max(peak, db);
+        if (!low || db < low) low = db;
         if (!speechAt) {
           const floor = floorNow();
           const loud = db > floor + startDb && db > minDb;
@@ -198,6 +206,14 @@ export class CloudSpeech extends Emitter {
             if (loudSince && now - lastLoud > 150) loudSince = 0;
             hist.push(db);
             if (hist.length > 60) hist.shift();
+          }
+          if (!speechAt && now - t0 > timedMs) {
+            const flat = peak - low < 1.5 || peak < -150; // the screen gives no usable mic levels
+            this.micFlat = flat;
+            const somethingHeard = peak > floorNow() + 4;
+            // Conversation (after a tap / an answer): always check what was said.
+            // Waiting screen: only when there was some sound, or when levels are unusable.
+            if (!wake || flat || somethingHeard) { tok.timed = true; voicedMs = Math.max(voicedMs, minVoicedMs); finish(true); return; }
           }
           if (!speechAt && now - t0 > noSpeechMs) finish(false);
         } else {
