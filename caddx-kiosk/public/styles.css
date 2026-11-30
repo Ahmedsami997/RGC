@@ -344,3 +344,5 @@ html[dir="rtl"] .chips, html[dir="rtl"] .caption { direction: rtl; }
 .lite body[data-state="listening"] .mic-btn { box-shadow: 0 0 0 1.2vh rgba(134, 214, 90, .35), 0 0 4vh rgba(134, 214, 90, .45); }
 .lite .ring-outer { box-shadow: 0 0 2vh .4vh rgba(134, 214, 90, .5); }
 .lite .avatar.pulse img, .lite .avatar.pulse video { filter: none; }
+
+.transcript .diag { margin: 0 0 1vh; font-size: clamp(11px, 1.5vh, 18px); color: var(--muted); opacity: .75; text-align: center; user-select: text; }

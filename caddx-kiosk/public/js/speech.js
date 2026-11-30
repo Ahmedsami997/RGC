@@ -276,6 +276,12 @@ class NativeSpeech extends Emitter {
             if (this.pending === 0) this.emit("tts-idle");
             break;
           case "barge-in": this.emit("barge-in"); break;
+          case "tts-unavailable":
+            this.ttsSupported = false;
+            this.pending = 0;
+            this.emit("tts-unavailable");
+            this.emit("tts-idle");
+            break;
         }
       },
     };
@@ -303,7 +309,7 @@ export function createSpeech(cfg) {
 /*  Router: one stable "speech" object for the app. It forwards calls and  */
 /*  events to whichever engine is active (browser/Android or LiveAvatar).  */
 /* ======================================================================= */
-const EVENTS = ["stt-partial", "stt-final", "stt-speech", "stt-error", "stt-end", "tts-start", "tts-word", "tts-idle", "tts-blocked", "barge-in"];
+const EVENTS = ["stt-partial", "stt-final", "stt-speech", "stt-error", "stt-end", "tts-start", "tts-word", "tts-idle", "tts-blocked", "tts-unavailable", "barge-in"];
 
 export class SpeechRouter extends Emitter {
   constructor(base) {

@@ -57,6 +57,7 @@ public class SpeechBridge {
 
     private TextToSpeech tts;
     private boolean ttsReady = false;
+    private boolean ttsFailed = false; // no text-to-speech engine on this screen
     private final List<String[]> pendingSpeech = new ArrayList<>();
 
     private volatile boolean bargeInRunning = false;
@@ -74,7 +75,13 @@ public class SpeechBridge {
         this.context = context.getApplicationContext();
         this.webView = webView;
         this.audio = (AudioManager) this.context.getSystemService(Context.AUDIO_SERVICE);
+        // Safety: make sure media sound is not left muted (e.g. if the app was closed while listening).
+        if (audio != null) {
+            try { audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0); } catch (Exception ignored) { }
+        }
         main.post(this::initTts);
+        // If no engine answers within 6 seconds, treat text-to-speech as unavailable.
+        main.postDelayed(() -> { if (!ttsReady && !ttsFailed) failTts(); }, 6000);
     }
 
     /* ======================= events to JavaScript ======================= */
@@ -244,8 +251,12 @@ public class SpeechBridge {
             ttsReady = status == TextToSpeech.SUCCESS;
             if (!ttsReady) {
                 Log.w(TAG, "Text-to-speech engine failed to start");
+                main.post(this::failTts);
                 return;
             }
+            try {
+                if (tts.getEngines() == null || tts.getEngines().isEmpty()) { main.post(this::failTts); return; }
+            } catch (Exception ignored) { }
             tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                 @Override public void onStart(String id) { dispatch("tts-start", "id", id); }
                 @Override public void onDone(String id) { dispatch("tts-done", "id", id); }
@@ -261,10 +272,19 @@ public class SpeechBridge {
         });
     }
 
+    /** No voice engine: tell the page, and finish anything waiting so nothing hangs. */
+    private void failTts() {
+        ttsFailed = true;
+        dispatch("tts-unavailable");
+        for (String[] p : pendingSpeech) dispatch("tts-done", "id", p[0]);
+        pendingSpeech.clear();
+    }
+
     @JavascriptInterface
     public void speak(final String id, final String text, final String lang) {
         main.post(() -> {
             setQuietNow();
+            if (ttsFailed || tts == null) { dispatch("tts-done", "id", id); return; }
             if (!ttsReady) {
                 pendingSpeech.add(new String[]{id, text, lang});
                 return;
@@ -316,6 +336,16 @@ public class SpeechBridge {
             if (score > bestScore) { bestScore = score; best = v; }
         }
         return best;
+    }
+
+    /** Diagnostics for the page: media volume level (0 = silent). */
+    @JavascriptInterface
+    public String info() {
+        int vol = -1, max = -1;
+        try { vol = audio.getStreamVolume(AudioManager.STREAM_MUSIC); max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC); } catch (Exception ignored) { }
+        boolean stt = false;
+        try { stt = SpeechRecognizer.isRecognitionAvailable(context); } catch (Exception ignored) { }
+        return "{\"mediaVolume\":" + vol + ",\"mediaMax\":" + max + ",\"tts\":" + (ttsReady && !ttsFailed) + ",\"stt\":" + stt + "}";
     }
 
     /** Called by the page before it plays sound itself (e.g. the live avatar). */
