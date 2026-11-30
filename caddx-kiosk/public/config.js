@@ -15,8 +15,8 @@ window.CADDX_CONFIG = {
   },
   // Text shown while nobody is in front of the screen.
   attractText: {
-    en: "Step closer and say hello — or tap the mic to talk to me",
-    ar: "اقترب وقل مرحباً — أو اضغط على الميكروفون للتحدث معي",
+    en: "Just say “Hi CaddX” — or tap the mic to talk to me",
+    ar: "قل «هاي كادكس» — أو اضغط على الميكروفون للتحدث معي",
   },
   // Quick question chips (tap to ask).
   suggestions: {
@@ -35,6 +35,18 @@ window.CADDX_CONFIG = {
       "ماذا ألبس للعب الغولف؟",
     ],
   },
+
+  // Wake word: say "Hi CaddX" (or "Hey CaddX ...your question") to start talking - no tapping.
+  // helloWhenSeen: a simple "Hello"/"مرحبا" also works when the camera sees someone in front.
+  wake: {
+    enabled: true,
+    lang: "en",
+    helloWhenSeen: true,
+  },
+
+  // Graphics: "auto" = light effects on Android screens (smooth on big 4K panels), full on PCs.
+  // "lite" = always light, "full" = always all effects. You can also add ?perf=lite to the URL.
+  performance: "auto",
 
   // Camera presence detection
   camera: {

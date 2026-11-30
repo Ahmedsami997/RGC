@@ -8,7 +8,7 @@ import Anthropic from "@anthropic-ai/sdk";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-export const MODEL = process.env.CADDX_MODEL || "claude-opus-5-5";
+export const MODEL = process.env.CADDX_MODEL || "claude-haiku-5-5"; // fastest replies for live voice
 const EFFORT = process.env.CADDX_EFFORT || "low"; // low = fastest replies for live voice
 const MAX_TURNS = 40; // messages kept per conversation
 const MAX_CHARS = 2000; // per message
@@ -93,6 +93,11 @@ async function readJsonBody(req) {
 
 /** Node-style handler: (req, res). Works with Express and Vercel functions. */
 export async function chatHandler(req, res) {
+  if (req.method === "GET" || req.method === "HEAD") {
+    // Warm-up ping from the kiosk when a guest walks up (avoids a cold start delay).
+    res.statusCode = 204;
+    return res.end();
+  }
   if (req.method !== "POST") {
     res.statusCode = 405;
     res.setHeader("Allow", "POST");
@@ -147,18 +152,21 @@ export async function chatHandler(req, res) {
   });
 
   try {
-    const stream = getClient().beta.messages.stream(
-      {
-        model: MODEL,
-        max_tokens: 2048,
-        betas: ["server-side-fallback-2026-07-01"],
-        fallbacks: "default",
-        output_config: { effort: EFFORT },
-        system: [{ type: "text", text: buildSystemPrompt(), cache_control: { type: "ephemeral" } }],
-        messages,
-      },
-      { signal: controller.signal },
-    );
+    const params = {
+      model: MODEL,
+      max_tokens: 2048,
+      output_config: { effort: EFFORT },
+      system: [{ type: "text", text: buildSystemPrompt(), cache_control: { type: "ephemeral" } }],
+      messages,
+    };
+    // Server-side refusal fallback exists for the Opus / Fable / Sonnet 5.5 models (not Haiku).
+    const useFallback = /^claude-(opus-5|fable-5|sonnet-5-5)/.test(MODEL);
+    const stream = useFallback
+      ? getClient().beta.messages.stream(
+          { ...params, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" },
+          { signal: controller.signal },
+        )
+      : getClient().messages.stream(params, { signal: controller.signal });
     for await (const event of stream) {
       if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
         send(res, { type: "text", text: event.delta.text });

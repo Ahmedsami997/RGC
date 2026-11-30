@@ -268,3 +268,79 @@ html[dir="rtl"] .chips, html[dir="rtl"] .caption { direction: rtl; }
 @media (prefers-reduced-motion: reduce) {
   .avatar, .ring-inner ellipse, .particles i { animation: none !important; }
 }
+
+/* ======================================================================
+   Big landscape screens (86" interactive panel): presenter on the left,
+   conversation on the right, everything sized for reading from 1-2 metres.
+   ====================================================================== */
+@media (min-aspect-ratio: 4/3) {
+  .app {
+    max-width: none;
+    display: grid;
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    column-gap: 5vw;
+    padding: calc(var(--safe-top) + 3vh) 5vw calc(var(--safe-bottom) + 4vh);
+  }
+  .top { grid-column: 1 / -1; gap: 2vh; }
+  .round-btn { width: 8vh; height: 8vh; max-width: none; max-height: none; padding: 2.2vh; }
+  .title h1 { font-size: 4.6vh; }
+  .sub { font-size: 2.6vh; gap: 1vh; }
+  .live-dot { width: 1.4vh; height: 1.4vh; }
+  .stage { grid-column: 1; grid-row: 2; margin-top: 1vh; min-height: 0; }
+  .avatar { height: 96%; }
+  .cam-wrap { width: 11vh; height: 11vh; max-width: none; max-height: none; top: 2%; right: 2%; }
+  .controls {
+    grid-column: 2; grid-row: 2;
+    justify-content: center; align-items: stretch;
+    gap: 2.6vh; padding: 0; min-height: 0; overflow: hidden;
+  }
+  .status-pill { align-self: center; font-size: 3vh; padding: 1.2vh 3.4vh; gap: 1.4vh; flex: 0 0 auto; }
+  .status-icon { width: 3.4vh; height: 3.4vh; }
+  .caption {
+    min-height: 14vh; max-height: 24vh; border-radius: 3vh; flex: 0 0 auto;
+    font-size: 3.2vh; line-height: 1.4; padding: 2.2vh 3.2vh;
+  }
+  .typebar input, .typebar button { height: 8vh; font-size: 3vh; }
+  .typebar button { width: 8vh; }
+  .chips {
+    width: 100%; margin: 0; padding: 0;
+    flex-wrap: wrap; overflow: visible; justify-content: center; gap: 1.6vh;
+  }
+  .chips { max-height: 24vh; overflow: hidden; flex: 0 1 auto; }
+  .chips button { font-size: 2.4vh; padding: 1.4vh 2.6vh; }
+  .buttons { justify-content: center; gap: 6vw; padding: 1vh 0 2vh; flex: 0 0 auto; }
+  .side-btn { width: 11vh; height: 11vh; max-width: none; max-height: none; padding: 3.1vh; }
+  .mic-btn { width: 17vh; height: 17vh; max-width: none; max-height: none; padding: 4.4vh; }
+  .drawer { max-width: 60vw; }
+  .msg { font-size: 2.8vh; }
+  .banner { font-size: 2.6vh; top: 14vh; }
+  .start-card img { width: 20vh; height: 20vh; }
+  .start-card h2 { font-size: 7vh; }
+  .start-card p { font-size: 3.4vh; }
+}
+
+/* ======================================================================
+   Light graphics ("lite"): smooth on slow kiosk GPUs / 4K Android panels.
+   Same look, without blur filters, masks, blend modes and constant animations.
+   ====================================================================== */
+.lite .holo-frame { filter: none; box-shadow: 0 0 4vh 1vh rgba(110, 190, 70, .16); }
+.lite .particles, .lite .scanlines { display: none; }
+.lite .avatar,
+.lite body[data-state="speaking"] .avatar { animation: none; transform: none; }
+.lite .avatar.materialize { animation: materialize 1.2s ease-out both; }
+.lite .avatar { -webkit-mask-image: none; mask-image: none; }
+.lite .avatar::after {
+  /* soft edges drawn once instead of a mask on the video every frame */
+  content: ""; position: absolute; inset: -1px; pointer-events: none;
+  background:
+    linear-gradient(to bottom, #08160c 0%, rgba(8, 22, 12, 0) 7%, rgba(8, 22, 12, 0) 86%, #091a0e 100%),
+    linear-gradient(to right, #08160c 0%, rgba(8, 22, 12, 0) 8%, rgba(8, 22, 12, 0) 92%, #08160c 100%);
+}
+.lite .ring-inner ellipse,
+.lite .live-dot,
+.lite body[data-state="speaking"] .ring-outer,
+.lite body[data-state="listening"] .mic-btn { animation: none; }
+.lite body[data-state="listening"] .mic-btn { box-shadow: 0 0 0 1.2vh rgba(134, 214, 90, .35), 0 0 4vh rgba(134, 214, 90, .45); }
+.lite .ring-outer { box-shadow: 0 0 2vh .4vh rgba(134, 214, 90, .5); }
+.lite .avatar.pulse img, .lite .avatar.pulse video { filter: none; }

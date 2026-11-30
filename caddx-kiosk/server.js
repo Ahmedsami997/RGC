@@ -14,7 +14,7 @@ const HOST = process.env.HOST || "127.0.0.1";
 
 app.disable("x-powered-by");
 app.use(express.json({ limit: "200kb" }));
-app.post("/api/chat", chatHandler);
+app.all("/api/chat", chatHandler);
 app.post("/api/avatar-token", avatarTokenHandler);
 app.get("/api/health", (_req, res) =>
   res.json({ ok: true, model: MODEL, mock: process.env.CADDX_MOCK === "1", keySet: Boolean(process.env.ANTHROPIC_API_KEY), liveAvatar: liveAvatarEnabled() }),
