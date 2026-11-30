@@ -21,18 +21,18 @@ window.CADDX_CONFIG = {
   // Quick question chips (tap to ask).
   suggestions: {
     en: [
-      "Tell me about the golf course",
       "How do I book a tee time?",
+      "Where can I eat at the club?",
+      "Do you offer golf lessons?",
+      "Can I play golf at night?",
       "How can I fix my slice?",
-      "Explain the golf handicap",
-      "What should I wear to play?",
     ],
     ar: [
-      "حدثني عن ملعب الغولف",
       "كيف أحجز وقتاً للعب؟",
+      "أين يمكنني تناول الطعام في النادي؟",
+      "هل تقدمون دروس غولف؟",
+      "هل يمكنني اللعب ليلاً؟",
       "كيف أصلح ضربة السلايس؟",
-      "اشرح لي نظام الهانديكاب",
-      "ماذا ألبس للعب الغولف؟",
     ],
   },
 
