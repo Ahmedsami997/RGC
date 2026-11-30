@@ -23,7 +23,7 @@ const TEXT = {
     refusal: "Sorry, I can't help with that one. Is there anything about golf or the club I can help you with?",
     micBlocked: "Microphone access is blocked. Please allow the microphone for this app.",
     noMic: "No microphone found. Please check the microphone connection.",
-    noStt: "Voice input is not supported in this browser. Use Chrome or Edge — or tap the keyboard to type.",
+    noStt: "This screen can't recognise speech by itself. Add ELEVENLABS_API_KEY in Vercel (Settings → Environment Variables) and redeploy — meanwhile, tap the keyboard to type.",
     sttNetwork: "Voice recognition needs an internet connection. Retrying…",
     noTts: "This screen has no built-in voice, so CaddX speaks through the live presenter only.",
     camBlocked: "Camera unavailable — tap the mic to start talking.",
@@ -36,7 +36,7 @@ const TEXT = {
     refusal: "عذراً، لا أستطيع المساعدة في هذا. هل هناك شيء عن الغولف أو النادي أقدر أساعدك فيه؟",
     micBlocked: "الوصول إلى الميكروفون محظور. يرجى السماح باستخدام الميكروفون.",
     noMic: "لم يتم العثور على ميكروفون. يرجى التحقق من التوصيل.",
-    noStt: "الإدخال الصوتي غير مدعوم في هذا المتصفح. استخدم كروم أو إيدج، أو اضغط على لوحة المفاتيح للكتابة.",
+    noStt: "هذه الشاشة لا تتعرف على الكلام بنفسها. أضف ELEVENLABS_API_KEY في Vercel ثم أعد النشر — وحتى ذلك الحين اضغط على لوحة المفاتيح للكتابة.",
     sttNetwork: "التعرف على الصوت يحتاج اتصالاً بالإنترنت. جارٍ إعادة المحاولة…",
     noTts: "لا يوجد صوت مدمج في هذه الشاشة، لذلك يتحدث كادكس عبر المقدم المباشر فقط.",
     camBlocked: "الكاميرا غير متاحة — اضغط على الميكروفون لبدء التحدث.",
@@ -172,11 +172,13 @@ function setLang(l, { restartListening = true } = {}) {
 }
 
 let lastIssue = "";
+let cloudVoiceStatus = "not checked";
 function diagnostics() {
   let nat = {};
   try { nat = JSON.parse(window.CaddxNative?.info?.() || "{}"); } catch {}
   const parts = [
     "engine: " + speech.kind,
+    "cloud voice: " + cloudVoiceStatus,
     "live: " + (live ? (live.ready ? "connected" : liveDisabled ? "off" : "idle") : "off"),
     "listen: " + (baseSpeech.sttSupported ? "yes" : "no"),
     "voice: " + (baseSpeech.ttsSupported ? "yes" : "no"),
@@ -793,6 +795,7 @@ setInterval(() => {
       const r = await fetch(base + "api/voice", { cache: "no-store", signal: ctrl.signal });
       clearTimeout(timer);
       const info = r.ok ? await r.json() : {};
+      cloudVoiceStatus = info.enabled ? "on" : r.ok ? "off (no ELEVENLABS_API_KEY on server)" : "error " + r.status;
       if (info.enabled) {
         const cloud = new CloudSpeech(cfg);
         baseSpeech = cloud;
@@ -800,7 +803,7 @@ setInterval(() => {
         speech.use(cloud);
         console.info("[caddx] using ElevenLabs cloud voice");
       }
-    } catch { /* keep the built-in voice */ }
+    } catch (err) { cloudVoiceStatus = "unreachable"; /* keep the built-in voice */ }
   }
 
   const params = new URLSearchParams(location.search);
