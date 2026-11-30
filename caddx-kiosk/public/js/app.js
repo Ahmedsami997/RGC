@@ -24,6 +24,7 @@ const TEXT = {
     noMic: "No microphone found. Please check the microphone connection.",
     noStt: "Voice input is not supported in this browser. Use Chrome or Edge — or tap the keyboard to type.",
     sttNetwork: "Voice recognition needs an internet connection. Retrying…",
+    noTts: "This screen has no built-in voice, so CaddX speaks through the live presenter only.",
     camBlocked: "Camera unavailable — tap the mic to start talking.",
   },
   ar: {
@@ -36,6 +37,7 @@ const TEXT = {
     noMic: "لم يتم العثور على ميكروفون. يرجى التحقق من التوصيل.",
     noStt: "الإدخال الصوتي غير مدعوم في هذا المتصفح. استخدم كروم أو إيدج، أو اضغط على لوحة المفاتيح للكتابة.",
     sttNetwork: "التعرف على الصوت يحتاج اتصالاً بالإنترنت. جارٍ إعادة المحاولة…",
+    noTts: "لا يوجد صوت مدمج في هذه الشاشة، لذلك يتحدث كادكس عبر المقدم المباشر فقط.",
     camBlocked: "الكاميرا غير متاحة — اضغط على الميكروفون لبدء التحدث.",
   },
 };
@@ -168,9 +170,31 @@ function setLang(l, { restartListening = true } = {}) {
   if (changed && restartListening && state === "listening") listen();
 }
 
+let lastIssue = "";
+function diagnostics() {
+  let nat = {};
+  try { nat = JSON.parse(window.CaddxNative?.info?.() || "{}"); } catch {}
+  const parts = [
+    "engine: " + speech.kind,
+    "live: " + (live ? (live.ready ? "connected" : liveDisabled ? "off" : "idle") : "off"),
+    "listen: " + (baseSpeech.sttSupported ? "yes" : "no"),
+    "voice: " + (baseSpeech.ttsSupported ? "yes" : "no"),
+    "camera: " + (presence ? presence.mode : "off"),
+    "mode: " + (lite ? "lite" : "full"),
+  ];
+  if (nat.mediaVolume != null) parts.push(`volume: ${nat.mediaVolume}/${nat.mediaMax}`);
+  if (muted) parts.push("CaddX muted");
+  if (lastIssue) parts.push("last issue: " + lastIssue);
+  return parts.join(" · ");
+}
+
 function renderTranscript() {
   const box = $("transcript");
   box.innerHTML = "";
+  const diag = document.createElement("p");
+  diag.className = "diag";
+  diag.textContent = diagnostics();
+  box.appendChild(diag);
   if (!history.length) {
     const p = document.createElement("p");
     p.className = "empty";
@@ -260,7 +284,7 @@ function connectLive() {
       if (/HTTP 404/.test(err.message)) liveDisabled = true; // not configured on the server
       console.warn("[caddx] live avatar unavailable, using photo avatar:", err.message);
       // Show the reason on screen so staff can see why the live presenter is missing.
-      if (err.message !== "superseded") banner(t("liveFail") + " — " + err.message, 10000);
+      if (err.message !== "superseded") { lastIssue = "live: " + err.message; banner(t("liveFail") + " — " + err.message, 10000); }
       live.stop();
       return false;
     })
@@ -508,13 +532,23 @@ function afterReply() {
 /* Speech events                                                      */
 /* ------------------------------------------------------------------ */
 if (live) {
+  let reconnects = 0;
   live.on("disconnected", () => {
     if (speech.active !== live) return;
-    console.warn("[caddx] live avatar disconnected, switching to photo avatar");
+    console.warn("[caddx] live avatar disconnected");
+    lastIssue = "live avatar disconnected";
     useBase();
-    if (active && state === "listening") listen();
-    else if (active && state === "speaking" && reply?.streamDone) afterReply();
+    if (active && state === "speaking" && reply?.streamDone) afterReply();
+    // Reconnect while the guest is still here (test-mode sessions end after about a minute).
+    if (active && reconnects < 3) {
+      reconnects++;
+      connectLive().then((ok) => {
+        if (!ok || !active) { if (ok && !active) live.stop(); return; }
+        if (state === "listening" || state === "standby") { activateLive(); listen(); }
+      });
+    } else if (active && state === "listening") listen();
   });
+  live.on("tts-start", () => { reconnects = 0; });
   live.on("speak-failed", (text) => {
     console.warn("[caddx] live avatar did not speak, using backup voice");
     banner(t("liveFail") + " — the avatar did not start speaking", 10000);
@@ -525,6 +559,15 @@ if (live) {
     if (!speech.isSpeaking && reply?.streamDone) afterReply();
   });
 }
+
+let noTtsShown = false;
+speech.on("tts-unavailable", () => {
+  lastIssue = "screen has no text-to-speech";
+  if (!noTtsShown) { noTtsShown = true; banner(t("noTts"), 8000); }
+  if (active && live && !liveDisabled && speech.active !== live) {
+    connectLive().then((ok) => { if (ok && active) { activateLive(); if (state === "listening") listen(); } });
+  }
+});
 
 speech.on("tts-start", () => {
   if (state !== "speaking" && reply) setState("speaking");
