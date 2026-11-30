@@ -70,7 +70,10 @@ window.CADDX_CONFIG = {
     ar: [],
     rate: 1.0,
     pitch: 1.0,
-    // Barge-in: how much louder (dB) than the background the guest must speak to interrupt CaddX.
+    // Interrupt by talking: false = CaddX always finishes what he is saying, whatever he hears
+    // (staff/guests can still tap the mic to stop him). true = talking over him stops him.
+    bargeIn: false,
+    // If bargeIn is true: how much louder (dB) than the background a voice must be to interrupt.
     bargeInDb: 14,
   },
 
