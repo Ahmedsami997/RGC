@@ -6,6 +6,7 @@
 
 import { createSpeech, isArabic, SpeechRouter, VoiceWake } from "./speech.js";
 import { LiveAvatarEngine } from "./liveavatar.js";
+import { CloudSpeech } from "./cloudvoice.js";
 import { Presence } from "./presence.js";
 import { Avatar } from "./avatar.js";
 
@@ -45,7 +46,7 @@ const TEXT = {
 /* ------------------------------------------------------------------ */
 /* State                                                              */
 /* ------------------------------------------------------------------ */
-const baseSpeech = createSpeech(cfg);
+let baseSpeech = createSpeech(cfg);
 const speech = new SpeechRouter(baseSpeech);
 const avatar = new Avatar(cfg);
 // HeyGen LiveAvatar (real lip-synced presenter). Falls back to the photo avatar
@@ -232,7 +233,7 @@ function wakeListen() {
   if (!cfg.wake || cfg.wake.enabled === false || wakeBlocked) return;
   if (!(state === "attract" || state === "standby")) return;
   if (speech.active !== baseSpeech || !started) return;
-  if (baseSpeech.sttSupported) {
+  if (baseSpeech.sttSupported && baseSpeech.kind !== "cloud") {
     wakeOn = true;
     speech.listen(cfg.wake.lang || "en");
     return;
@@ -781,6 +782,26 @@ setInterval(() => {
   avatar.init().catch(() => {});
   avatar.materialize();
   if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
+
+  // ElevenLabs cloud voice (set up on the server): CaddX hears and speaks through it,
+  // so it works on screens with no built-in speech recognition or voice.
+  if (cfg.cloudVoice !== false) {
+    try {
+      const base = cfg.apiBase ? cfg.apiBase.replace(/\/+$/, "") + "/" : "";
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5000);
+      const r = await fetch(base + "api/voice", { cache: "no-store", signal: ctrl.signal });
+      clearTimeout(timer);
+      const info = r.ok ? await r.json() : {};
+      if (info.enabled) {
+        const cloud = new CloudSpeech(cfg);
+        baseSpeech = cloud;
+        speech.base = cloud;
+        speech.use(cloud);
+        console.info("[caddx] using ElevenLabs cloud voice");
+      }
+    } catch { /* keep the built-in voice */ }
+  }
 
   const params = new URLSearchParams(location.search);
   const kioskLaunch = params.get("kiosk") === "1" || speech.kind === "native";

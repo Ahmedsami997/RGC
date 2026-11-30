@@ -44,6 +44,10 @@ window.CADDX_CONFIG = {
     helloWhenSeen: true,
   },
 
+  // Cloud voice (ElevenLabs): used automatically when ELEVENLABS_API_KEY is set on the server.
+  // Set to false to always use the screen's own voice.
+  cloudVoice: true,
+
   // Graphics: "auto" = light effects on Android screens (smooth on big 4K panels), full on PCs.
   // "lite" = always light, "full" = always all effects. You can also add ?perf=lite to the URL.
   performance: "auto",
@@ -73,7 +77,7 @@ window.CADDX_CONFIG = {
   // HeyGen LiveAvatar: real presenter video with exact lip-sync.
   // Turned on automatically when LIVEAVATAR_API_KEY is set on the server.
   liveAvatar: {
-    enabled: true,
+    enabled: false, // turned off: CaddX uses the photo presenter + ElevenLabs voice
     connectTimeoutMs: 15000, // if the live avatar is not ready by then, use the photo avatar
     speakTimeoutMs: 9000, // if it does not start talking by then, use the backup voice
     bargeIn: true, // guest can interrupt by talking

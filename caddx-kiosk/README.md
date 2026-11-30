@@ -91,7 +91,22 @@ This stops casual use of your address, but the key is still visible in the page 
 
 ---
 
-## 6. Real lip-sync avatar with HeyGen LiveAvatar (recommended)
+## 6a. ElevenLabs cloud voice (for screens without built-in speech)
+
+Some Android panels, such as the Dahua 86", have no Google services. They can't recognise speech or speak by themselves.
+With an ElevenLabs key, CaddX hears and speaks through ElevenLabs instead, in natural English and Arabic. The language is detected automatically.
+
+1. Create an account at **https://elevenlabs.io** and create an **API key**.
+2. In Vercel (or `.env` on Windows), add `ELEVENLABS_API_KEY`, then redeploy.
+3. Optional: choose a voice in ElevenLabs and add its ID as `ELEVENLABS_VOICE_ID`, plus `ELEVENLABS_VOICE_ID_AR` for Arabic. Without these, the first male voice on your account is used.
+
+How a conversation works:
+- The guest starts talking in front of the camera, and CaddX wakes up.
+- CaddX records until the guest pauses. ElevenLabs turns that into text, Claude answers, and ElevenLabs speaks the answer.
+- The guest can interrupt by talking.
+- The presenter is the animated hologram photo. LiveAvatar is off (`liveAvatar.enabled` in `public/config.js`).
+
+## 6. Real lip-sync avatar with HeyGen LiveAvatar (optional)
 
 With LiveAvatar, the presenter is a live video whose **mouth moves exactly with every word**.
 Claude still writes every answer. HeyGen only gives the presenter a face and a voice and hears the guest.
