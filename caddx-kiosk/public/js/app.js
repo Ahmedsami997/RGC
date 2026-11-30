@@ -193,6 +193,7 @@ function diagnostics() {
   ];
   if (nat.mediaVolume != null) parts.push(`volume: ${nat.mediaVolume}/${nat.mediaMax}`);
   if (muted) parts.push("CaddX muted");
+  if (baseSpeech.lastHeard) parts.push("last heard: “" + baseSpeech.lastHeard.slice(0, 40) + "”");
   if (lastIssue) parts.push("last issue: " + lastIssue);
   return parts.join(" · ");
 }
@@ -261,7 +262,7 @@ function wakeListen() {
   // works even when the camera doesn't see the guest.
   if (baseSpeech.sttSupported) {
     wakeOn = true;
-    speech.listen(cfg.wake.lang || "en");
+    speech.listen(cfg.wake.lang || "en", { wake: true });
     return;
   }
   // No speech recognition on this screen (e.g. Android panels without Google voice):
@@ -678,6 +679,7 @@ let netRetry = 0;
 let micRetry = null;
 speech.on("stt-error", (code) => {
   if (code === "no-speech" || code === "aborted") return; // stt-end handles retries
+  if (String(code).startsWith("service-")) { reportVoiceProblem("listening", code.slice(8)); return; } // stt-end restarts
   if (wakeOn && code === "network") { wakeOn = false; setTimeout(() => { wakeOn = true; wakeListen(); }, 5000); return; }
   if (code === "not-supported" || code === "language-not-supported") {
     // No speech recognition service on this screen: switch to voice-activity wake-up
@@ -692,7 +694,11 @@ speech.on("stt-error", (code) => {
   if (wakeOn && code === "mic-busy") { wakeOn = false; setTimeout(() => { if (!active) wakeListen(); }, 10000); return; }
   const fatal = code === "not-allowed" || code === "service-not-allowed" || code === "audio-capture";
   if (wakeOn && !fatal) return;
-  if (wakeOn && fatal) wakeBlocked = true;
+  if (wakeOn && fatal) {
+    wakeBlocked = true;
+    // try again later (the microphone may come back, e.g. after another app releases it)
+    setTimeout(() => { wakeBlocked = false; if (state === "attract" || state === "standby") wakeListen(); }, 20000);
+  }
   wakeOn = false;
   if (code === "not-allowed" || code === "service-not-allowed") { banner(t("micBlocked"), 0); standby(); return; }
   if (code === "audio-capture" || code === "mic-busy") {
@@ -859,6 +865,51 @@ setInterval(() => {
   if (h != null && !active && new Date().getHours() === h && Date.now() - bootTime > 2 * 3600 * 1000) location.reload();
 }, 5000);
 
+/** Switch to the ElevenLabs cloud voice when the server has it; retry until reachable. */
+let cloudTimer = null;
+async function checkCloudVoice() {
+  try {
+    const base = cfg.apiBase ? cfg.apiBase.replace(/\/+$/, "") + "/" : "";
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 12000);
+    const r = await fetch(base + "api/voice", { cache: "no-store", signal: ctrl.signal });
+    clearTimeout(timer);
+    const info = r.ok ? await r.json() : {};
+    cloudVoiceStatus = info.enabled ? "on" : r.ok ? "off (no ELEVENLABS_API_KEY on server)" : "error " + r.status;
+    if (info.enabled) {
+      if (baseSpeech.kind !== "cloud") {
+        const cloud = new CloudSpeech(cfg);
+        cloud.on("tts-error", (code) => reportVoiceProblem("speaking", code));
+        const wasListening = wakeOn;
+        speech.stopListening(true);
+        baseSpeech = cloud;
+        speech.base = cloud;
+        speech.use(cloud);
+        console.info("[caddx] using ElevenLabs cloud voice");
+        if (wasListening || state === "attract" || state === "standby") { wakeOn = false; wakeBlocked = false; setTimeout(wakeListen, 300); }
+      }
+      return true;
+    }
+    if (r.ok) return false; // server reachable but no key: nothing to retry
+  } catch (err) {
+    cloudVoiceStatus = "unreachable (retrying)";
+  }
+  clearTimeout(cloudTimer);
+  cloudTimer = setTimeout(checkCloudVoice, 10000); // network not ready yet / cold start: try again
+  return false;
+}
+
+/** Voice service problems (credits, key, server) are shown once in a while, never silently. */
+let lastProblemShown = 0;
+function reportVoiceProblem(what, code) {
+  lastIssue = `voice service ${what} failed: ${code}`;
+  console.warn("[caddx]", lastIssue);
+  if (performance.now() - lastProblemShown > 120000) {
+    lastProblemShown = performance.now();
+    banner(`CaddX voice service problem (${what}: ${code}). Check the ElevenLabs account/credits and ELEVENLABS_API_KEY in Vercel.`, 12000);
+  }
+}
+
 (async function boot() {
   setLang(lang, { restartListening: false });
   setState("boot");
@@ -869,27 +920,11 @@ setInterval(() => {
 
   // ElevenLabs cloud voice (set up on the server): CaddX hears and speaks through it,
   // so it works on screens with no built-in speech recognition or voice.
-  if (cfg.cloudVoice !== false) {
-    try {
-      const base = cfg.apiBase ? cfg.apiBase.replace(/\/+$/, "") + "/" : "";
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 5000);
-      const r = await fetch(base + "api/voice", { cache: "no-store", signal: ctrl.signal });
-      clearTimeout(timer);
-      const info = r.ok ? await r.json() : {};
-      cloudVoiceStatus = info.enabled ? "on" : r.ok ? "off (no ELEVENLABS_API_KEY on server)" : "error " + r.status;
-      if (info.enabled) {
-        const cloud = new CloudSpeech(cfg);
-        baseSpeech = cloud;
-        speech.base = cloud;
-        speech.use(cloud);
-        console.info("[caddx] using ElevenLabs cloud voice");
-      }
-    } catch (err) { cloudVoiceStatus = "unreachable"; /* keep the built-in voice */ }
-  }
+  if (cfg.cloudVoice !== false) await checkCloudVoice();
 
   const params = new URLSearchParams(location.search);
-  const kioskLaunch = params.get("kiosk") === "1" || speech.kind === "native";
+  // Inside the CaddX Android app (or with ?kiosk=1) start immediately - no "touch to start".
+  const kioskLaunch = params.get("kiosk") === "1" || Boolean(window.CaddxNative);
   // Browsers only allow sound after a touch. The Windows launcher and the Android
   // app remove that limit, so they start immediately; otherwise ask for one tap.
   const overlay = $("startOverlay");
