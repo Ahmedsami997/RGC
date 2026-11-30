@@ -4,7 +4,7 @@
 //      ▲                                          ▲   ▲                                              │
 //      └──────(guest walks away / End)────────────┘   └───────(reply finished / guest interrupts)────┘
 
-import { createSpeech, isArabic, SpeechRouter } from "./speech.js";
+import { createSpeech, isArabic, SpeechRouter, VoiceWake } from "./speech.js";
 import { LiveAvatarEngine } from "./liveavatar.js";
 import { Presence } from "./presence.js";
 import { Avatar } from "./avatar.js";
@@ -97,7 +97,7 @@ const touch = () => { lastActivity = performance.now(); };
 function setState(s) {
   state = s;
   if (s === "attract" || s === "standby") setTimeout(wakeListen, 400);
-  else wakeOn = false;
+  else { wakeOn = false; voiceWake.stop(); }
   document.body.dataset.state = s;
   const icon = $("statusIcon");
   const label = { listening: t("listening"), thinking: t("thinking"), speaking: t("speaking"), standby: t("standby"), attract: t("welcome"), boot: "…" }[s] || "";
@@ -203,15 +203,27 @@ function warmUp() {
 /* ---------- wake-word listening (while nobody is talking to CaddX) ---------- */
 let wakeOn = false;
 let wakeBlocked = false; // mic denied / missing: stop trying
+const voiceWake = new VoiceWake(cfg);
 function wakeListen() {
   if (!cfg.wake || cfg.wake.enabled === false || wakeBlocked) return;
   if (!(state === "attract" || state === "standby")) return;
-  if (speech.active !== baseSpeech || !baseSpeech.sttSupported || !started) return;
-  wakeOn = true;
-  speech.listen(cfg.wake.lang || "en");
+  if (speech.active !== baseSpeech || !started) return;
+  if (baseSpeech.sttSupported) {
+    wakeOn = true;
+    speech.listen(cfg.wake.lang || "en");
+    return;
+  }
+  // No speech recognition on this screen (e.g. Android panels without Google voice):
+  // wake up when someone in front of the camera starts talking.
+  voiceWake.start(() => {
+    if (!(state === "attract" || state === "standby")) return;
+    const someoneThere = !presence || presence.seenWithin(5000);
+    if (someoneThere) onWake("");
+  });
 }
 function onWake(rest) {
   wakeOn = false;
+  voiceWake.stop();
   speech.stopListening(true);
   touch();
   if (!active) startSession({ greet: !rest, first: rest });
@@ -312,7 +324,22 @@ function interrupt() {
 
 function listen() {
   if (!active) { startSession(); return; }
-  if (!speech.sttSupported) { setState("standby"); banner(t("noStt"), 0); return; }
+  if (!speech.sttSupported) {
+    // This screen can't recognise speech itself; the live avatar (HeyGen) can.
+    if (live && !liveDisabled && !live.ready) {
+      setState("thinking");
+      $("statusText").textContent = t("connecting");
+      connectLive().then((ok) => {
+        if (!active) { if (ok) live.stop(); return; }
+        if (ok && activateLive()) listen();
+        else { setState("standby"); banner(t("noStt"), 0); }
+      });
+      return;
+    }
+    setState("standby");
+    banner(t("noStt"), 0);
+    return;
+  }
   speech.stopBargeIn();
   setState("listening");
   speech.listen(lang); // last reply stays visible until the guest starts talking
@@ -556,7 +583,17 @@ let netRetry = 0;
 speech.on("stt-error", (code) => {
   if (code === "no-speech" || code === "aborted") return; // stt-end handles retries
   if (wakeOn && code === "network") { wakeOn = false; setTimeout(() => { wakeOn = true; wakeListen(); }, 5000); return; }
-  const fatal = code === "not-allowed" || code === "service-not-allowed" || code === "audio-capture" || code === "not-supported";
+  if (code === "not-supported" || code === "language-not-supported") {
+    // No speech recognition service on this screen: switch to voice-activity wake-up
+    // and let the live avatar do the listening during conversations.
+    baseSpeech.sttSupported = false;
+    const wasWake = wakeOn;
+    wakeOn = false;
+    if (wasWake) { wakeListen(); return; }
+    listen();
+    return;
+  }
+  const fatal = code === "not-allowed" || code === "service-not-allowed" || code === "audio-capture";
   if (wakeOn && !fatal) return;
   if (wakeOn && fatal) wakeBlocked = true;
   wakeOn = false;

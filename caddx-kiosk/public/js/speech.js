@@ -338,3 +338,67 @@ export class SpeechRouter extends Emitter {
   startBargeIn() { this.active.startBargeIn(); }
   stopBargeIn() { this.active.stopBargeIn(); }
 }
+
+/* ======================================================================= */
+/*  Voice activity wake-up: for screens with no speech recognition        */
+/*  service. Detects that someone is talking (not the exact words), using */
+/*  only the microphone, so it works on any screen.                       */
+/* ======================================================================= */
+export class VoiceWake {
+  constructor(cfg) {
+    this.cfg = cfg;
+    this.running = null;
+  }
+  get supported() { return Boolean(navigator.mediaDevices?.getUserMedia) && Boolean(window.AudioContext || window.webkitAudioContext); }
+
+  async start(onVoice) {
+    if (this.running || !this.supported) return;
+    const token = {};
+    this.running = token;
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    } catch (err) {
+      if (this.running === token) this.running = null;
+      return;
+    }
+    if (this.running !== token) { stream.getTracks().forEach((t) => t.stop()); return; }
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    ctx.createMediaStreamSource(stream).connect(analyser);
+    const buf = new Float32Array(analyser.fftSize);
+    const hist = [];
+    const t0 = performance.now();
+    let loudSince = 0;
+    const needDb = this.cfg.wake?.voiceDb ?? 12; // louder than the room by this much
+    const needMs = this.cfg.wake?.voiceMs ?? 350; // for this long
+    const timer = setInterval(() => {
+      if (ctx.state === "suspended") ctx.resume().catch(() => {});
+      analyser.getFloatTimeDomainData(buf);
+      let sum = 0;
+      for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+      const db = 20 * Math.log10(Math.sqrt(sum / buf.length) + 1e-8);
+      hist.push(db);
+      if (hist.length > 100) hist.shift(); // ~5 s of room noise
+      const floor = [...hist].sort((a, b) => a - b)[Math.floor(hist.length * 0.3)];
+      const now = performance.now();
+      if (now - t0 < 1000) return; // learn the room noise first
+      if (db > floor + needDb && db > -48) {
+        if (!loudSince) loudSince = now;
+        if (now - loudSince >= needMs) { loudSince = 0; onVoice(); }
+      } else loudSince = 0;
+    }, 50);
+    token.cleanup = () => {
+      clearInterval(timer);
+      stream.getTracks().forEach((t) => t.stop());
+      ctx.close().catch(() => {});
+    };
+  }
+
+  stop() {
+    const r = this.running;
+    this.running = null;
+    if (r && r.cleanup) r.cleanup();
+  }
+}
