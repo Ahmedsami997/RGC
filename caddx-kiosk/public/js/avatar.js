@@ -21,7 +21,14 @@ export class Avatar {
         return r.ok && (r.headers.get("content-type") || "").startsWith("video");
       } catch { return false; }
     };
-    const [a, b] = await Promise.all([ok(this.cfg.idle), ok(this.cfg.talking)]);
+    // Light mode (Android screens): smaller videos that decode smoothly.
+    this.lite = document.documentElement.classList.contains("lite");
+    let idleSrc = this.cfg.idle, talkSrc = this.cfg.talking;
+    if (this.lite && this.cfg.idleLite && this.cfg.talkingLite) {
+      const [la, lb] = await Promise.all([ok(this.cfg.idleLite), ok(this.cfg.talkingLite)]);
+      if (la && lb) { idleSrc = this.cfg.idleLite; talkSrc = this.cfg.talkingLite; }
+    }
+    const [a, b] = await Promise.all([ok(idleSrc), ok(talkSrc)]);
     if (a && b) {
       for (const v of [this.idle, this.talk]) {
         v.muted = true;
@@ -33,11 +40,19 @@ export class Avatar {
         v.addEventListener("stalled", () => this.kick(v));
         v.addEventListener("error", () => setTimeout(() => this.reload(v), 1000));
       }
-      this.idle.src = this.cfg.idle;
-      this.talk.src = this.cfg.talking;
+      this.idle.src = idleSrc;
+      this.talk.src = talkSrc;
       this.talk.style.opacity = "0";
       // Show the video only once it really plays; until then the moving photo stays visible.
-      this.idle.addEventListener("playing", () => this.el.classList.add("video-ok"));
+      // Then pre-load the talking video (play it hidden for a moment) so it starts instantly later.
+      let warmed = false;
+      this.idle.addEventListener("playing", () => {
+        this.el.classList.add("video-ok");
+        if (warmed) return;
+        warmed = true;
+        const p = this.talk.play();
+        if (p && p.then) p.then(() => setTimeout(() => { if (!this.talking) this.talk.pause(); }, 600)).catch(() => {});
+      });
       this.hasVideo = true;
       this.talking = false;
       this.kick(this.idle);
@@ -48,8 +63,9 @@ export class Avatar {
     }
   }
 
+  /** Only one video plays at a time: idle while listening, talking while speaking. */
   wantPlaying(v) {
-    return v === this.idle || (v === this.talk && this.talking);
+    return v === this.idle ? !this.talking : this.talking;
   }
 
   kick(v) {
@@ -115,14 +131,38 @@ export class Avatar {
   }
 
   setTalking(on) {
-    if (!this.hasVideo) return;
+    if (!this.hasVideo || on === this.talking) return;
     this.talking = on;
+    const fade = this.lite ? 0 : 400;
+    const show = this.talk; // the talking video sits on top of the idle video
     if (on) {
-      this.talk.play().catch(() => {});
-      this.talk.style.opacity = "1";
+      const reveal = () => {
+        if (!this.talking) return;
+        show.style.opacity = "1";
+        setTimeout(() => { if (this.talking) this.idle.pause(); }, fade + 50); // one video decoding at a time
+      };
+      const p = show.play();
+      // Reveal as soon as the talking video really has a frame (no photo/placeholder flash).
+      if (show.readyState >= 2 && !show.paused) reveal();
+      else {
+        let done = false;
+        const once = () => {
+          if (done) return;
+          done = true;
+          show.removeEventListener("playing", once);
+          show.removeEventListener("timeupdate", once);
+          reveal();
+        };
+        show.addEventListener("playing", once);
+        show.addEventListener("timeupdate", once);
+        setTimeout(once, 1000); // never wait longer than a second
+      }
+      if (p && p.catch) p.catch(() => {});
     } else {
-      this.talk.style.opacity = "0";
-      setTimeout(() => { if (this.talk.style.opacity === "0") this.talk.pause(); }, 400);
+      const p = this.idle.play();
+      if (p && p.catch) p.catch(() => {});
+      show.style.opacity = "0";
+      setTimeout(() => { if (!this.talking) show.pause(); }, fade + 50);
     }
   }
 

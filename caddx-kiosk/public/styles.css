@@ -370,3 +370,6 @@ html[dir="rtl"] .chips, html[dir="rtl"] .caption { direction: rtl; }
 /* While a video is (re)loading, the photo shows instead of an empty/placeholder frame. */
 .avatar.video-loading #avatarImg { visibility: visible !important; }
 .avatar.video-loading #avatarIdle, .avatar.video-loading #avatarTalk { visibility: hidden !important; }
+
+/* Light mode: switch between the presenter videos instantly (no fade = less GPU work). */
+.lite .avatar video { transition: none !important; }
