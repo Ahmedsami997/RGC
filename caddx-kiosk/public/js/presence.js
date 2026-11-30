@@ -25,7 +25,9 @@ export class Presence {
   async start() {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error("camera-unsupported");
     const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 15, max: 30 } },
+      video: this.cfg.lite
+        ? { facingMode: "user", width: { ideal: 320 }, height: { ideal: 240 }, frameRate: { ideal: 10, max: 15 } }
+        : { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 15, max: 30 } },
       audio: false,
     });
     this.stream = stream;
@@ -44,7 +46,9 @@ export class Presence {
           runningMode: "VIDEO",
           minDetectionConfidence: 0.6,
         });
-      try { this.detector = await make("GPU"); } catch { this.detector = await make("CPU"); }
+      // On light mode keep the GPU free for the live avatar video.
+      if (this.cfg.lite) this.detector = await make("CPU");
+      else { try { this.detector = await make("GPU"); } catch { this.detector = await make("CPU"); } }
       this.mode = "face";
     } catch (err) {
       console.warn("[presence] face detection unavailable, using motion detection:", err);
@@ -69,7 +73,13 @@ export class Presence {
 
   loop() {
     clearInterval(this.timer);
-    this.timer = setInterval(() => this.tick(), 200);
+    this.timer = setInterval(() => this.tick(), this.intervalMs || 200);
+  }
+
+  /** How often to look for faces (ms). Larger = less work for slow screens. */
+  setInterval(ms) {
+    this.intervalMs = ms;
+    if (this.timer) this.loop();
   }
 
   detectNow() {

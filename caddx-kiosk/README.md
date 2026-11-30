@@ -7,7 +7,9 @@ CaddX is a live voice AI golf concierge for the club's interactive screen.
 - While CaddX is talking, the guest can **interrupt just by speaking**. CaddX stops and listens.
 - CaddX answers **any golf question**: rules, technique, equipment, etiquette and pro golf. It answers **club questions only from the club's own information file**, so it never makes up prices or opening hours.
 - When the guest walks away, the conversation resets for the next person.
+- **Wake word:** guests can just say **"Hi CaddX"**, or "Hi CaddX, what time do you open?", with no tapping. A simple "Hello" or "مرحبا" also works while the camera sees someone. On the Android app, the listening beep is muted.
 - Guests can also tap the suggestion chips or type a question on the keyboard.
+- **Big screens:** on landscape screens such as an 86" panel, the presenter is shown on the left and the conversation on the right. Android screens use a light graphics mode for smooth video (`performance` in `public/config.js`, or add `?perf=lite` or `?perf=full` to the address).
 
 The screen looks like the reference design: a hologram avatar that rises up from a glowing platform, a "Live · English · العربية" header, a status pill, captions, chips, and mic, keyboard and mute buttons.
 
@@ -132,7 +134,7 @@ These are not lip-synced.
 | Variable | Default | Meaning |
 |---|---|---|
 | `ANTHROPIC_API_KEY` | (required) | Your Claude API key |
-| `CADDX_MODEL` | `claude-opus-5-5` | Claude model. Use `claude-fable-5-2` for the most capable model, which costs more and replies more slowly. |
+| `CADDX_MODEL` | `claude-haiku-5-5` | Claude model. Haiku is the fastest for live voice. `claude-sonnet-5-5` or `claude-opus-5-5` are smarter but reply more slowly. |
 | `CADDX_EFFORT` | `low` | `low` gives the fastest spoken replies. `medium` or `high` think longer. |
 | `CADDX_KIOSK_KEY` | (empty) | Optional shared key between the screen and the server |
 | `CADDX_MOCK` | (empty) | `1` turns on demo mode with no AI calls, for testing the screen |

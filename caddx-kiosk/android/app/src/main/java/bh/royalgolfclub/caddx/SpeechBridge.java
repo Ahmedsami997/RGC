@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
 import android.media.audiofx.AcousticEchoCanceler;
@@ -59,11 +60,20 @@ public class SpeechBridge {
     private final List<String[]> pendingSpeech = new ArrayList<>();
 
     private volatile boolean bargeInRunning = false;
+
+    // Android plays a "beep" every time speech recognition starts/stops. CaddX listens
+    // all the time (wake word "Hi CaddX"), so it mutes those sounds while listening.
+    private final AudioManager audio;
+    private boolean quiet = false;
+    private static final int[] QUIET_STREAMS = {
+            AudioManager.STREAM_MUSIC, AudioManager.STREAM_NOTIFICATION, AudioManager.STREAM_SYSTEM };
+    private final Runnable unquiet = this::setQuietNow;
     private Thread bargeInThread;
 
     public SpeechBridge(Context context, WebView webView) {
         this.context = context.getApplicationContext();
         this.webView = webView;
+        this.audio = (AudioManager) this.context.getSystemService(Context.AUDIO_SERVICE);
         main.post(this::initTts);
     }
 
@@ -77,6 +87,32 @@ public class SpeechBridge {
         } catch (JSONException ignored) { }
         final String js = "window.CaddxBridge && window.CaddxBridge.dispatch(" + JSONObject.quote(o.toString()) + ")";
         main.post(() -> webView.evaluateJavascript(js, null));
+    }
+
+    /* ======================= beep muting (main thread) ======================= */
+
+    private void quietOn() {
+        main.removeCallbacks(unquiet);
+        if (quiet || audio == null) return;
+        quiet = true;
+        for (int st : QUIET_STREAMS) {
+            try { audio.adjustStreamVolume(st, AudioManager.ADJUST_MUTE, 0); } catch (Exception ignored) { }
+        }
+    }
+
+    /** Unmute after a short delay (the "end" beep plays right after recognition stops). */
+    private void quietOffLater() {
+        main.removeCallbacks(unquiet);
+        main.postDelayed(unquiet, 700);
+    }
+
+    private void setQuietNow() {
+        main.removeCallbacks(unquiet);
+        if (!quiet || audio == null) return;
+        quiet = false;
+        for (int st : QUIET_STREAMS) {
+            try { audio.adjustStreamVolume(st, AudioManager.ADJUST_UNMUTE, 0); } catch (Exception ignored) { }
+        }
     }
 
     /* ============================ listening ============================ */
@@ -112,6 +148,7 @@ public class SpeechBridge {
             gotFinal = false;
             sessionEnded = false;
             listening = true;
+            quietOn();
             try {
                 recognizer.startListening(intent);
             } catch (Exception e) {
@@ -127,11 +164,13 @@ public class SpeechBridge {
             listening = false;
             sessionEnded = true; // the page asked to stop: no stt-end needed
             if (recognizer != null) recognizer.cancel();
+            quietOffLater();
         });
     }
 
     private void endSession() {
         listening = false;
+        quietOffLater();
         if (sessionEnded) return;
         sessionEnded = true;
         dispatch("stt-end", "gotFinal", gotFinal);
@@ -225,6 +264,7 @@ public class SpeechBridge {
     @JavascriptInterface
     public void speak(final String id, final String text, final String lang) {
         main.post(() -> {
+            setQuietNow();
             if (!ttsReady) {
                 pendingSpeech.add(new String[]{id, text, lang});
                 return;
@@ -276,6 +316,12 @@ public class SpeechBridge {
             if (score > bestScore) { bestScore = score; best = v; }
         }
         return best;
+    }
+
+    /** Called by the page before it plays sound itself (e.g. the live avatar). */
+    @JavascriptInterface
+    public void unmute() {
+        main.post(this::setQuietNow);
     }
 
     @JavascriptInterface
@@ -373,6 +419,7 @@ public class SpeechBridge {
 
     public void stopAll() {
         main.post(() -> {
+            setQuietNow();
             stopBargeInBlocking();
             if (recognizer != null) recognizer.cancel();
             listening = false;
@@ -383,6 +430,7 @@ public class SpeechBridge {
 
     public void release() {
         main.post(() -> {
+            setQuietNow();
             stopBargeInBlocking();
             if (recognizer != null) { recognizer.destroy(); recognizer = null; }
             if (tts != null) { tts.shutdown(); tts = null; }

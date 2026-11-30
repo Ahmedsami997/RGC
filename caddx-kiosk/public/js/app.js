@@ -64,9 +64,31 @@ let reply = null; // { turn, text, buffer, streamDone, spokenAny }
 let emptyListens = 0;
 let lastActivity = performance.now();
 let bootTime = Date.now();
-const maxEmptyListens = isAndroid ? 3 : 15;
+const maxEmptyListens = isAndroid && !window.CaddxNative ? 3 : 15;
 
 const t = (k) => TEXT[lang][k];
+
+// Light graphics on Android kiosk screens (big 4K panels have slow GPUs):
+// removes blur / masks / blend effects that cause lag with live video.
+const perfParam = new URLSearchParams(location.search).get("perf");
+const lite = perfParam ? perfParam === "lite" : cfg.performance === "lite" || (cfg.performance !== "full" && isAndroid);
+document.documentElement.classList.toggle("lite", lite);
+
+/* ---------- wake word: "Hi CaddX" ---------- */
+const WAKE_NAME = /(?:\b(?:cadd?(?:x|ex|ix|ax|ies|ie|y|ic|eks|ecks)|kadd?(?:x|ex|ix|ax|ie|y|eks)|cad ?x|cat ?x|katx|catics?)\b|كاد ?كس|كادكس|كاديكس|كادي)/i;
+const WAKE_HELLO = /^(?:hi|hey|hello|hallo|hiya|ok|okay|marhaba|مرحبا|مرحبًا|هلا|هاي|السلام عليكم|سلام)(?=$|[\s,.!?؟،])/i;
+/** Returns null, or { rest } = the words said after the wake word ("hi caddx what time do you open" -> "what time do you open"). */
+function matchWake(text) {
+  const clean = (text || "").trim();
+  const m = clean.match(WAKE_NAME);
+  if (m) {
+    const rest = clean.slice(m.index + m[0].length).replace(/^[\s,.!?؟،-]+/, "").trim();
+    return { rest: rest.split(/\s+/).length >= 3 ? rest : "" };
+  }
+  // "Hello" alone also works when someone is standing in front of the camera.
+  if (cfg.wake?.helloWhenSeen !== false && presence && presence.seenWithin(4000) && WAKE_HELLO.test(clean)) return { rest: "" };
+  return null;
+}
 const touch = () => { lastActivity = performance.now(); };
 
 /* ------------------------------------------------------------------ */
@@ -74,6 +96,8 @@ const touch = () => { lastActivity = performance.now(); };
 /* ------------------------------------------------------------------ */
 function setState(s) {
   state = s;
+  if (s === "attract" || s === "standby") setTimeout(wakeListen, 400);
+  else wakeOn = false;
   document.body.dataset.state = s;
   const icon = $("statusIcon");
   const label = { listening: t("listening"), thinking: t("thinking"), speaking: t("speaking"), standby: t("standby"), attract: t("welcome"), boot: "…" }[s] || "";
@@ -167,6 +191,34 @@ function renderTranscript() {
 /* ------------------------------------------------------------------ */
 /* Conversation flow                                                  */
 /* ------------------------------------------------------------------ */
+/* ---------- warm-up: wake the server before the first question ---------- */
+let lastWarm = 0;
+function warmUp() {
+  if (Date.now() - lastWarm < 4 * 60 * 1000) return;
+  lastWarm = Date.now();
+  const apiUrl = cfg.apiBase ? cfg.apiBase.replace(/\/+$/, "") + "/api/chat" : "api/chat";
+  fetch(apiUrl, { method: "GET", cache: "no-store" }).catch(() => {});
+}
+
+/* ---------- wake-word listening (while nobody is talking to CaddX) ---------- */
+let wakeOn = false;
+let wakeBlocked = false; // mic denied / missing: stop trying
+function wakeListen() {
+  if (!cfg.wake || cfg.wake.enabled === false || wakeBlocked) return;
+  if (!(state === "attract" || state === "standby")) return;
+  if (speech.active !== baseSpeech || !baseSpeech.sttSupported || !started) return;
+  wakeOn = true;
+  speech.listen(cfg.wake.lang || "en");
+}
+function onWake(rest) {
+  wakeOn = false;
+  speech.stopListening(true);
+  touch();
+  if (!active) startSession({ greet: !rest, first: rest });
+  else if (rest) ask(rest);
+  else listen();
+}
+
 /* ---------- live avatar helpers ---------- */
 function useBase() {
   speech.use(baseSpeech);
@@ -177,6 +229,7 @@ function activateLive() {
   if (!live?.ready || !active) return false;
   speech.use(live);
   avatar.showLive(true);
+  try { window.CaddxNative?.unmute?.(); } catch {}
   return true;
 }
 
@@ -203,8 +256,10 @@ function connectLive() {
   return liveConnecting;
 }
 
-async function startSession({ greet = true } = {}) {
+async function startSession({ greet = true, first = "" } = {}) {
   touch();
+  warmUp();
+  wakeOn = false;
   if (active) { if (state === "standby" || state === "attract") listen(); return; }
   active = true;
   history = [];
@@ -217,7 +272,8 @@ async function startSession({ greet = true } = {}) {
     if (!active) { if (ok) live.stop(); return; } // guest left while connecting
     if (ok) activateLive();
   }
-  if (greet && cfg.greeting?.[lang]) speakLocal(cfg.greeting[lang]);
+  if (first) ask(first);
+  else if (greet && cfg.greeting?.[lang]) speakLocal(cfg.greeting[lang]);
   else listen();
 }
 
@@ -465,10 +521,19 @@ speech.on("barge-in", () => {
 
 speech.on("stt-speech", touch);
 speech.on("stt-partial", (text) => {
+  if (state === "attract" || state === "standby") {
+    // Wait for the full sentence ("Hi CaddX, what time do you open?") - handled in stt-final.
+    return;
+  }
   touch();
   if (state === "listening") setCaption(text, "user");
 });
 speech.on("stt-final", (text) => {
+  if (state === "attract" || state === "standby") {
+    const w = matchWake(text);
+    if (w) onWake(w.rest);
+    return;
+  }
   touch();
   emptyListens = 0;
   if (state !== "listening") return;
@@ -476,6 +541,10 @@ speech.on("stt-final", (text) => {
   ask(text);
 });
 speech.on("stt-end", ({ gotFinal }) => {
+  if ((state === "attract" || state === "standby") && wakeOn) {
+    setTimeout(() => { if (wakeOn) wakeListen(); }, gotFinal ? 150 : 300);
+    return;
+  }
   if (state !== "listening" || gotFinal) return;
   emptyListens++;
   const someoneThere = presence && presence.seenWithin(3000);
@@ -486,6 +555,11 @@ speech.on("stt-end", ({ gotFinal }) => {
 let netRetry = 0;
 speech.on("stt-error", (code) => {
   if (code === "no-speech" || code === "aborted") return; // stt-end handles retries
+  if (wakeOn && code === "network") { wakeOn = false; setTimeout(() => { wakeOn = true; wakeListen(); }, 5000); return; }
+  const fatal = code === "not-allowed" || code === "service-not-allowed" || code === "audio-capture" || code === "not-supported";
+  if (wakeOn && !fatal) return;
+  if (wakeOn && fatal) wakeBlocked = true;
+  wakeOn = false;
   if (code === "not-allowed" || code === "service-not-allowed") { banner(t("micBlocked"), 0); standby(); return; }
   if (code === "audio-capture") { banner(t("noMic"), 10000); standby(); return; }
   if (code === "not-supported") { banner(t("noStt"), 0); standby(); return; }
@@ -556,13 +630,15 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 
 async function startCamera() {
   if (!cfg.camera?.enabled) return;
-  presence = new Presence(cfg.camera, $("camVideo"));
+  presence = new Presence({ ...cfg.camera, lite }, $("camVideo"));
   try {
     const mode = await presence.start();
     console.info("[caddx] presence detection:", mode);
     if (cfg.camera.showPreview) $("camWrap").hidden = false;
     presence.on("seen", (seen) => $("camWrap").classList.toggle("seen", seen));
+    if (lite) presence.setInterval(500);
     presence.on("arrive", () => {
+      warmUp();
       if (!cfg.camera.autoGreet) return;
       if (!active) startSession();
       else if (state === "standby") listen();
@@ -601,6 +677,7 @@ async function begin() {
   setState("attract");
   setCaption(cfg.attractText?.[lang] || "", "hint");
   avatar.materialize();
+  warmUp();
 }
 
 // Every few seconds: end abandoned conversations, nightly refresh.

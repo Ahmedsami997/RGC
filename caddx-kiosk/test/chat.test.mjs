@@ -40,7 +40,9 @@ test("chat handler streams SSE in mock mode", async () => {
   const bad = await fetch(`http://127.0.0.1:${port}/api/chat`, { method: "POST", body: "{bad" });
   assert.equal(bad.status, 400);
   const get = await fetch(`http://127.0.0.1:${port}/api/chat`);
-  assert.equal(get.status, 405);
+  assert.equal(get.status, 204); // warm-up ping
+  const put = await fetch(`http://127.0.0.1:${port}/api/chat`, { method: "PUT" });
+  assert.equal(put.status, 405);
   server.close();
   delete process.env.CADDX_MOCK;
 });
