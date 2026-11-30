@@ -10,7 +10,7 @@ export const isArabic = (s) => /[؀-ۿ]/.test(s || "");
 
 export class Emitter {
   constructor() { this.handlers = {}; }
-  on(type, fn) { (this.handlers[type] ||= []).push(fn); return this; }
+  on(type, fn) { (this.handlers[type] = this.handlers[type] || []).push(fn); return this; }
   emit(type, data) { (this.handlers[type] || []).forEach((fn) => { try { fn(data); } catch (e) { console.error(e); } }); }
 }
 
@@ -336,7 +336,7 @@ export class SpeechRouter extends Emitter {
   get sttSupported() { return this.active.sttSupported; }
   get ttsSupported() { return this.active.ttsSupported; }
   get isSpeaking() { return this.active.isSpeaking; }
-  listen(lang) { this.active.listen(lang); }
+  listen(lang, opts) { this.active.listen(lang, opts); }
   stopListening(silent) { this.active.stopListening(silent); }
   speak(text, lang) { this.active.speak(text, lang); }
   stopSpeaking() { this.active.stopSpeaking(); }

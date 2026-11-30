@@ -45,9 +45,20 @@ export class CloudSpeech extends Emitter {
     return { ...extra, ...(this.cfg.kioskKey ? { "X-Caddx-Key": this.cfg.kioskKey } : {}) };
   }
 
-  /* ---------------- microphone (kept open while CaddX runs) ---------------- */
+  /** Closes the microphone (re-opened automatically on the next listen). */
+  releaseMic() {
+    if (!this.stream) return;
+    try { this.stream.getTracks().forEach((t) => t.stop()); } catch {}
+    this.stream = null;
+    this.analyser = null;
+  }
+
+  /* ---------------- microphone (opened when listening) ---------------- */
   async mic() {
-    if (this.stream && this.stream.getAudioTracks().some((t) => t.readyState === "live")) return true;
+    if (this.stream && this.stream.getAudioTracks().some((t) => t.readyState === "live")) {
+      if (this.ctx && this.ctx.state !== "running") this.ctx.resume().catch(() => {});
+      return true;
+    }
     try {
       try {
         this.stream = await navigator.mediaDevices.getUserMedia({
@@ -84,82 +95,122 @@ export class CloudSpeech extends Emitter {
   }
 
   /* ---------------- listening ---------------- */
-  async listen() {
+  /**
+   * Records one utterance (from the moment someone starts talking until they pause)
+   * and turns it into text. opts.wake = waiting-screen mode: more sensitive, so a
+   * short "Hi CaddX" from a little further away is still caught.
+   */
+  async listen(lang, opts = {}) {
     this.stopListening(true);
     const tok = {};
     this.cur = tok;
     this.listening = true;
-    const sinceSpoke = performance.now() - (this.lastSpokeAt || 0);
-    const quietGap = this.cfg.voice?.afterSpeakMs ?? 700;
-    if (sinceSpoke < quietGap) await new Promise((r) => setTimeout(r, quietGap - sinceSpoke));
-    if (this.cur !== tok) return;
-    if (!(await this.mic()) || this.cur !== tok) return;
-
-    const types = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"];
-    const mimeType = types.find((t) => MediaRecorder.isTypeSupported?.(t)) || "";
-    let rec;
-    try { rec = new MediaRecorder(this.stream, mimeType ? { mimeType } : undefined); } catch { rec = new MediaRecorder(this.stream); }
-    const chunks = [];
-    rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
-    rec.start(250);
-    tok.rec = rec;
-
-    const hist = [];
-    const t0 = performance.now();
-    let speechAt = 0, loudSince = 0, quietSince = 0, voicedMs = 0;
-    const startDb = this.cfg.voice?.speechDb ?? 12; // above room noise = speech
-    const minDb = this.cfg.voice?.minSpeechLevelDb ?? -46; // ignore very quiet sounds (far away / noise)
-    const minVoicedMs = this.cfg.voice?.minVoicedMs ?? 450; // real speech lasts at least this long
-    const silenceMs = this.cfg.voice?.endSilenceMs ?? 750; // pause that ends a sentence
-    const noSpeechMs = this.cfg.voice?.noSpeechMs ?? 8000;
-    const maxMs = 15000;
-
-    const finish = (send) => {
-      clearInterval(tok.timer);
+    const fail = (code) => {
       if (this.cur !== tok) return;
+      this.cur = null;
       this.listening = false;
-      rec.onstop = async () => {
-        if (this.cur !== tok) return;
-        this.cur = null;
-        if (!send || voicedMs < minVoicedMs) { this.emit("stt-end", { gotFinal: false }); return; } // a noise, not speech
-        const blob = new Blob(chunks, { type: rec.mimeType || mimeType || "audio/webm" });
-        this.emit("stt-partial", "…");
-        try {
-          const r = await fetch(this.api("stt"), { method: "POST", headers: this.headers({ "Content-Type": blob.type }), body: blob });
-          const data = r.ok ? await r.json() : {};
-          let text = (data.text || "").replace(/\(.*?\)|\[.*?\]/g, "").trim(); // drop "(music)" style tags
-          // Noise is often "heard" as another language or as a stock phrase: ignore those.
-          if (data.langDetected === "other") text = "";
-          if (text && looksLikeNoise(text, voicedMs)) text = "";
-          if (text) this.emit("stt-final", text);
-          this.emit("stt-end", { gotFinal: Boolean(text) });
-        } catch {
-          this.emit("stt-error", "network");
-          this.emit("stt-end", { gotFinal: false });
-        }
-      };
-      try { rec.stop(); } catch { rec.onstop(); }
+      if (code) this.emit("stt-error", code);
+      this.emit("stt-end", { gotFinal: false });
     };
+    try {
+      const sinceSpoke = performance.now() - (this.lastSpokeAt || 0);
+      const quietGap = this.cfg.voice?.afterSpeakMs ?? 700;
+      if (sinceSpoke < quietGap) await new Promise((r) => setTimeout(r, quietGap - sinceSpoke));
+      if (this.cur !== tok) return;
+      if (!(await this.mic()) || this.cur !== tok) { if (this.cur === tok) { this.cur = null; this.listening = false; } return; }
 
-    tok.timer = setInterval(() => {
-      if (this.cur !== tok) { clearInterval(tok.timer); return; }
-      const db = this.level();
-      const now = performance.now();
-      if (!speechAt) {
-        hist.push(db);
-        if (hist.length > 40) hist.shift();
-        const floor = [...hist].sort((a, b) => a - b)[Math.floor(hist.length * 0.3)];
-        if (now - t0 > 300 && db > floor + startDb && db > minDb) {
-          if (!loudSince) loudSince = now;
-          if (now - loudSince > 250) { speechAt = now; voicedMs = now - loudSince; this.floor = floor; this.emit("stt-speech"); }
-        } else loudSince = 0;
-        if (!speechAt && now - t0 > noSpeechMs) finish(false);
-      } else {
-        if (db < this.floor + startDb * 0.5) { if (!quietSince) quietSince = now; }
-        else { quietSince = 0; if (db > minDb) voicedMs += 50; }
-        if ((quietSince && now - quietSince > silenceMs) || now - speechAt > maxMs) finish(true);
-      }
-    }, 50);
+      const types = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"];
+      const mimeType = types.find((t) => MediaRecorder.isTypeSupported?.(t)) || "";
+      let rec;
+      try { rec = new MediaRecorder(this.stream, mimeType ? { mimeType } : undefined); } catch { rec = new MediaRecorder(this.stream); }
+      const chunks = [];
+      rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+      rec.start(250);
+      tok.rec = rec;
+
+      const v = this.cfg.voice || {};
+      const wake = Boolean(opts.wake);
+      const startDb = wake ? (v.wakeSpeechDb ?? 9) : (v.speechDb ?? 10); // louder than the room by
+      const minDb = wake ? (v.wakeMinLevelDb ?? -56) : (v.minSpeechLevelDb ?? -52); // absolute minimum level
+      const startMs = wake ? 150 : 200; // voice must last this long to count as speech starting
+      const minVoicedMs = wake ? (v.wakeMinVoicedMs ?? 250) : (v.minVoicedMs ?? 350);
+      const silenceMs = v.endSilenceMs ?? 750; // pause that ends a sentence
+      const noSpeechMs = wake ? 20000 : (v.noSpeechMs ?? 8000);
+      const maxMs = 15000;
+      const t0 = performance.now();
+      let speechAt = 0, loudSince = 0, lastLoud = 0, quietSince = 0, voicedMs = 0;
+      // Room-noise history is kept between listening rounds, so the screen is never "deaf"
+      // while it re-learns the room (e.g. if someone starts talking right away).
+      const hist = this.noiseHist || (this.noiseHist = []);
+      const floorNow = () => hist.length ? [...hist].sort((a, b) => a - b)[Math.floor(hist.length * 0.3)] : -70;
+
+      const finish = (send) => {
+        clearInterval(tok.timer);
+        if (this.cur !== tok) return;
+        this.listening = false;
+        rec.onstop = async () => {
+          if (this.cur !== tok) return;
+          this.cur = null;
+          if (!send || voicedMs < minVoicedMs) { this.emit("stt-end", { gotFinal: false }); return; } // a noise, not speech
+          const blob = new Blob(chunks, { type: rec.mimeType || mimeType || "audio/webm" });
+          this.emit("stt-partial", "…");
+          try {
+            const r = await fetch(this.api("stt"), { method: "POST", headers: this.headers({ "Content-Type": blob.type }), body: blob });
+            if (!r.ok) {
+              // Voice service problem (key, credits, server): say so instead of failing silently.
+              let detail = "";
+              try { const j = await r.json(); detail = j.status ? " (ElevenLabs " + j.status + ")" : ""; } catch {}
+              this.emit("stt-error", "service-" + r.status + detail);
+              this.emit("stt-end", { gotFinal: false });
+              return;
+            }
+            const data = await r.json();
+            let text = (data.text || "").replace(/\(.*?\)|\[.*?\]/g, "").trim(); // drop "(music)" style tags
+            this.lastHeard = text;
+            // Noise is often "heard" as a foreign phrase: drop text without Latin/Arabic letters,
+            // or a stock noise phrase from a very short sound.
+            if (data.langDetected === "other" && !/[A-Za-z\u0600-\u06FF]/.test(text)) text = "";
+            if (text && looksLikeNoise(text, voicedMs)) text = "";
+            if (text) this.emit("stt-final", text);
+            this.emit("stt-end", { gotFinal: Boolean(text) });
+          } catch {
+            this.emit("stt-error", "network");
+            this.emit("stt-end", { gotFinal: false });
+          }
+        };
+        try { rec.stop(); } catch { rec.onstop(); }
+      };
+
+      tok.timer = setInterval(() => {
+        if (this.cur !== tok) { clearInterval(tok.timer); return; }
+        if (this.ctx && this.ctx.state !== "running") this.ctx.resume().catch(() => {}); // screen may suspend audio
+        const db = this.level();
+        const now = performance.now();
+        if (!speechAt) {
+          const floor = floorNow();
+          const loud = db > floor + startDb && db > minDb;
+          if (loud) {
+            if (!loudSince) loudSince = now;
+            lastLoud = now;
+            if (now - loudSince >= startMs) { speechAt = now; voicedMs = now - loudSince; this.floor = floor; this.emit("stt-speech"); }
+          } else {
+            // short dips (the gaps between syllables of "Hi Cadd-X") don't reset the start
+            if (loudSince && now - lastLoud > 150) loudSince = 0;
+            hist.push(db);
+            if (hist.length > 60) hist.shift();
+          }
+          if (!speechAt && now - t0 > noSpeechMs) finish(false);
+        } else {
+          const quietLevel = Math.max(this.floor + startDb * 0.5, minDb);
+          if (db < quietLevel) { if (!quietSince) quietSince = now; }
+          else { quietSince = 0; voicedMs += 50; }
+          if ((quietSince && now - quietSince > silenceMs) || now - speechAt > maxMs) finish(true);
+        }
+      }, 50);
+    } catch (err) {
+      console.warn("[caddx] listening failed:", err);
+      fail("audio-capture");
+    }
   }
 
   stopListening() {
@@ -181,7 +232,7 @@ export class CloudSpeech extends Emitter {
       body: JSON.stringify({ text, lang }),
       signal: ctrl.signal,
     }).then((r) => {
-      if (!r.ok) throw new Error("tts " + r.status);
+      if (!r.ok) { this.emit("tts-error", "service-" + r.status); throw new Error("tts " + r.status); }
       return r.blob();
     }).then((b) => URL.createObjectURL(b));
     p.ctrl = ctrl;
@@ -201,6 +252,9 @@ export class CloudSpeech extends Emitter {
     const item = this.queue.shift();
     if (!item) { this.playing = null; this.lastSpokeAt = performance.now(); this.emit("tts-idle"); return; }
     this.playing = item;
+    // Android puts audio into quiet "phone call" mode while a microphone is open: close it
+    // while CaddX speaks (barge-in is off by default, so nothing needs to listen now).
+    if (!this.bargeArmed && !this.listening) this.releaseMic();
     let url;
     try { url = await item.audio; } catch { url = null; }
     if (this.playing !== item) { if (url) URL.revokeObjectURL(url); return; } // stopped meanwhile
@@ -258,8 +312,6 @@ export class CloudSpeech extends Emitter {
     try {
       if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)();
       this.ctx.resume().catch(() => {});
-      this.audio.muted = true;
-      this.audio.play().catch(() => {}).finally(() => { this.audio.pause(); this.audio.muted = false; });
     } catch {}
   }
 
