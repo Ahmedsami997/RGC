@@ -116,6 +116,9 @@ window.CADDX_CONFIG = {
   avatarVideos: {
     idle: "assets/avatar-idle.mp4",
     talking: "assets/avatar-talking.mp4",
+    // Smaller versions used on Android kiosk screens (light mode) for smooth playback.
+    idleLite: "assets/avatar-idle-720.mp4",
+    talkingLite: "assets/avatar-talking-720.mp4",
   },
 
   // Restart the page every night at this hour (local time) to keep the kiosk fresh. null = off.
