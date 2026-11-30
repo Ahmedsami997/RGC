@@ -22,7 +22,8 @@ const TEXT = {
     netError: "Sorry, I'm having trouble connecting right now. Please try again in a moment, or ask our reception team.",
     refusal: "Sorry, I can't help with that one. Is there anything about golf or the club I can help you with?",
     micBlocked: "Microphone access is blocked. Please allow the microphone for this app.",
-    noMic: "No microphone found. Please check the microphone connection.",
+    noMic: "No microphone found. Please check the microphone connection — you can still tap a question or type.",
+    micBusy: "The microphone is being used by another app on this screen. Close it (e.g. the meeting app) — retrying…",
     noStt: "This screen can't recognise speech by itself. Add ELEVENLABS_API_KEY in Vercel (Settings → Environment Variables) and redeploy — meanwhile, tap the keyboard to type.",
     sttNetwork: "Voice recognition needs an internet connection. Retrying…",
     noTts: "This screen has no built-in voice, so CaddX speaks through the live presenter only.",
@@ -35,7 +36,8 @@ const TEXT = {
     netError: "عذراً، أواجه مشكلة في الاتصال حالياً. يرجى المحاولة بعد قليل، أو التوجه إلى فريق الاستقبال.",
     refusal: "عذراً، لا أستطيع المساعدة في هذا. هل هناك شيء عن الغولف أو النادي أقدر أساعدك فيه؟",
     micBlocked: "الوصول إلى الميكروفون محظور. يرجى السماح باستخدام الميكروفون.",
-    noMic: "لم يتم العثور على ميكروفون. يرجى التحقق من التوصيل.",
+    noMic: "لم يتم العثور على ميكروفون. يرجى التحقق من التوصيل — يمكنك الضغط على سؤال أو الكتابة.",
+    micBusy: "الميكروفون مستخدم من تطبيق آخر على الشاشة. أغلق ذلك التطبيق — جارٍ إعادة المحاولة…",
     noStt: "هذه الشاشة لا تتعرف على الكلام بنفسها. أضف ELEVENLABS_API_KEY في Vercel ثم أعد النشر — وحتى ذلك الحين اضغط على لوحة المفاتيح للكتابة.",
     sttNetwork: "التعرف على الصوت يحتاج اتصالاً بالإنترنت. جارٍ إعادة المحاولة…",
     noTts: "لا يوجد صوت مدمج في هذه الشاشة، لذلك يتحدث كادكس عبر المقدم المباشر فقط.",
@@ -246,6 +248,9 @@ function wakeListen() {
     if (!(state === "attract" || state === "standby")) return;
     const someoneThere = !presence || presence.seenWithin(5000);
     if (someoneThere) onWake("");
+  }).then((ok) => {
+    // Microphone not available right now (missing / used by another app): try again later.
+    if (!ok) setTimeout(() => { if (state === "attract" || state === "standby") wakeListen(); }, 15000);
   });
 }
 function onWake(rest) {
@@ -626,6 +631,7 @@ speech.on("stt-end", ({ gotFinal }) => {
   setTimeout(() => { if (state === "listening") speech.listen(lang); }, 250);
 });
 let netRetry = 0;
+let micRetry = null;
 speech.on("stt-error", (code) => {
   if (code === "no-speech" || code === "aborted") return; // stt-end handles retries
   if (wakeOn && code === "network") { wakeOn = false; setTimeout(() => { wakeOn = true; wakeListen(); }, 5000); return; }
@@ -639,12 +645,21 @@ speech.on("stt-error", (code) => {
     listen();
     return;
   }
+  if (wakeOn && code === "mic-busy") { wakeOn = false; setTimeout(() => { if (!active) wakeListen(); }, 10000); return; }
   const fatal = code === "not-allowed" || code === "service-not-allowed" || code === "audio-capture";
   if (wakeOn && !fatal) return;
   if (wakeOn && fatal) wakeBlocked = true;
   wakeOn = false;
   if (code === "not-allowed" || code === "service-not-allowed") { banner(t("micBlocked"), 0); standby(); return; }
-  if (code === "audio-capture") { banner(t("noMic"), 10000); standby(); return; }
+  if (code === "audio-capture" || code === "mic-busy") {
+    lastIssue = code === "mic-busy" ? "microphone busy (another app)" : "no microphone";
+    banner(t(code === "mic-busy" ? "micBusy" : "noMic"), 10000);
+    standby();
+    // Try the microphone again in a few seconds instead of waiting for a tap.
+    clearTimeout(micRetry);
+    micRetry = setTimeout(() => { if (active && state === "standby") listen(); }, 8000);
+    return;
+  }
   if (code === "not-supported") { banner(t("noStt"), 0); standby(); return; }
   if (code === "network") {
     banner(t("sttNetwork"), 4000);

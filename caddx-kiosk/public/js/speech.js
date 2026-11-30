@@ -357,8 +357,10 @@ export class VoiceWake {
   }
   get supported() { return Boolean(navigator.mediaDevices?.getUserMedia) && Boolean(window.AudioContext || window.webkitAudioContext); }
 
+  /** Resolves true when listening (or already listening), false if the microphone is unavailable. */
   async start(onVoice) {
-    if (this.running || !this.supported) return;
+    if (this.running) return true;
+    if (!this.supported) return false;
     const token = {};
     this.running = token;
     let stream;
@@ -366,9 +368,9 @@ export class VoiceWake {
       stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     } catch (err) {
       if (this.running === token) this.running = null;
-      return;
+      return false;
     }
-    if (this.running !== token) { stream.getTracks().forEach((t) => t.stop()); return; }
+    if (this.running !== token) { stream.getTracks().forEach((t) => t.stop()); return true; }
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 1024;
@@ -400,6 +402,7 @@ export class VoiceWake {
       stream.getTracks().forEach((t) => t.stop());
       ctx.close().catch(() => {});
     };
+    return true;
   }
 
   stop() {
