@@ -185,6 +185,7 @@ function diagnostics() {
     "listen: " + (baseSpeech.sttSupported ? "yes" : "no"),
     "voice: " + (baseSpeech.ttsSupported ? "yes" : "no"),
     "camera: " + (presence ? presence.mode : "off"),
+    "presenter: " + avatar.videoStatus(),
     "mode: " + (lite ? "lite" : "full"),
   ];
   if (nat.mediaVolume != null) parts.push(`volume: ${nat.mediaVolume}/${nat.mediaMax}`);
@@ -779,6 +780,21 @@ async function begin() {
   avatar.materialize();
   warmUp();
 }
+
+// While nobody is talking to CaddX, now and then he does a short silent "talking" moment
+// with an inviting line on screen, so he always looks alive.
+let attractTick = 0;
+setInterval(() => {
+  const a = cfg.attract || {};
+  if (a.enabled === false || active || state !== "attract") return;
+  const lines = (a.lines && a.lines[lang]) || [];
+  if (!lines.length) return;
+  const line = lines[attractTick++ % lines.length];
+  setCaption(line, "hint");
+  avatar.setTalking(true);
+  setTimeout(() => { if (!active && state === "attract") avatar.setTalking(false); }, a.talkMs ?? 5000);
+  setTimeout(() => { if (!active && state === "attract") setCaption(cfg.attractText?.[lang] || "", "hint"); }, (a.talkMs ?? 5000) + 4000);
+}, (cfg.attract && cfg.attract.everyMs) || 30000);
 
 // Every few seconds: end abandoned conversations, nightly refresh.
 setInterval(() => {

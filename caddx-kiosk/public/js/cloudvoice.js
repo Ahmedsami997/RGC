@@ -190,6 +190,7 @@ export class CloudSpeech extends Emitter {
     const a = this.audio;
     const done = () => {
       clearInterval(item.pulse);
+      clearInterval(item.guard);
       a.onended = a.onerror = null;
       URL.revokeObjectURL(url);
       if (this.playing === item) this.playNext();
@@ -197,10 +198,28 @@ export class CloudSpeech extends Emitter {
     a.onended = done;
     a.onerror = done;
     a.src = url;
+    // Keep the audio engine awake (some screens/browsers stall audio without it).
+    try {
+      if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      if (this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
+    } catch {}
     try {
       await a.play();
       this.emit("tts-start", item);
       item.pulse = setInterval(() => this.emit("tts-word"), 180);
+      // Safety net: never wait forever for "ended" - move on when the audio has
+      // finished or stopped progressing.
+      let lastT = -1, still = 0;
+      const started = performance.now();
+      item.guard = setInterval(() => {
+        if (this.playing !== item) { clearInterval(item.guard); return; }
+        const dur = isFinite(a.duration) ? a.duration : 0;
+        if (a.ended || (dur && a.currentTime >= dur - 0.05)) { done(); return; }
+        if (Math.abs(a.currentTime - lastT) < 0.01) still++; else still = 0;
+        lastT = a.currentTime;
+        const tooLong = dur ? performance.now() - started > (dur + 3) * 1000 : performance.now() - started > 30000;
+        if (still >= 4 || tooLong) { try { a.pause(); } catch {} done(); }
+      }, 1000);
       this.watchBargeIn();
     } catch (err) {
       if (err && err.name === "NotAllowedError") this.emit("tts-blocked");

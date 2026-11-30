@@ -18,6 +18,28 @@ window.CADDX_CONFIG = {
     en: "Just say “Hi CaddX” — or tap the mic to talk to me",
     ar: "قل «هاي كادكس» — أو اضغط على الميكروفون للتحدث معي",
   },
+  // While nobody is there: every `everyMs` CaddX does a short silent "talking" moment
+  // and shows one of these invitations (no sound - he doesn't talk to an empty room).
+  attract: {
+    enabled: true,
+    everyMs: 30000,
+    talkMs: 5000,
+    lines: {
+      en: [
+        "Hi there! Ask me about tee times, lessons or dining at the club.",
+        "Planning a round? Say “Hi CaddX” and I'll help you book.",
+        "Want to improve your swing? Ask me for a quick golf tip!",
+        "Hungry? I can tell you what's open at Links, Slice or Café T.",
+      ],
+      ar: [
+        "أهلاً! اسألني عن مواعيد اللعب أو الدروس أو المطاعم في النادي.",
+        "تخطط لجولة غولف؟ قل «هاي كادكس» وسأساعدك في الحجز.",
+        "تريد تحسين ضربتك؟ اسألني عن نصيحة سريعة في الغولف!",
+        "جائع؟ أخبرك بما هو مفتوح في لينكس أو سلايس أو كافيه تي.",
+      ],
+    },
+  },
+
   // Quick question chips (tap to ask).
   suggestions: {
     en: [
