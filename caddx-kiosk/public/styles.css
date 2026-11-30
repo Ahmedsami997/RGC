@@ -359,3 +359,14 @@ html[dir="rtl"] .chips, html[dir="rtl"] .caption { direction: rtl; }
 /* The videos already move: no extra CSS motion on top of them (except the entrance). */
 .avatar.video-ok:not(.materialize) { animation: none !important; }
 .avatar.video-ok.materialize { animation: materialize 1.4s cubic-bezier(.2, .7, .2, 1) both !important; }
+
+/* Never show Android's built-in grey "play" button / controls on the presenter videos. */
+.avatar video::-webkit-media-controls,
+.avatar video::-webkit-media-controls-panel,
+.avatar video::-webkit-media-controls-overlay-play-button,
+.avatar video::-webkit-media-controls-start-playback-button,
+.avatar video::-webkit-media-controls-play-button { display: none !important; -webkit-appearance: none; opacity: 0 !important; }
+.avatar video { pointer-events: none; background: transparent; }
+/* While a video is (re)loading, the photo shows instead of an empty/placeholder frame. */
+.avatar.video-loading #avatarImg { visibility: visible !important; }
+.avatar.video-loading #avatarIdle, .avatar.video-loading #avatarTalk { visibility: hidden !important; }
