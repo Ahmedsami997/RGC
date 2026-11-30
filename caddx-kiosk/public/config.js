@@ -79,7 +79,7 @@ window.CADDX_CONFIG = {
     enabled: true,
     showPreview: true, // small round camera preview at the top
     autoGreet: true, // start talking automatically when a face is detected
-    minFaceWidth: 0.1, // face must be at least 10% of the frame width (person is close)
+    minFaceWidth: 0.07, // face must be at least 7% of the frame width (person within ~2-3 m)
     arriveMs: 800, // face must be seen this long before greeting
     leaveMs: 20000, // nobody seen this long => conversation ends and resets
   },
@@ -95,6 +95,9 @@ window.CADDX_CONFIG = {
     // Interrupt by talking: false = CaddX always finishes what he is saying, whatever he hears
     // (staff/guests can still tap the mic to stop him). true = talking over him stops him.
     bargeIn: false,
+    // Only accept speech while the camera sees someone in front of the screen (stops CaddX
+    // "hearing" background noise). Speech is also accepted for 20 s after anyone touches the screen.
+    requireFace: true,
     // If bargeIn is true: how much louder (dB) than the background a voice must be to interrupt.
     bargeInDb: 14,
   },

@@ -136,9 +136,10 @@ test("ElevenLabs voice: disabled without key, proxies TTS and STT with key", asy
   server = http.createServer(sttHandler).listen(0);
   r = await realFetch(`http://127.0.0.1:${server.address().port}/`, { method: "POST", headers: { "content-type": "audio/webm" }, body: new Uint8Array([9, 9, 9]) });
   assert.equal(r.status, 200);
-  assert.deepEqual(await r.json(), { text: "مرحبا", lang: "ar" });
+  assert.deepEqual(await r.json(), { text: "مرحبا", lang: "ar", langDetected: "ar", langProb: null });
   const st = calls.find((c) => c.u.endsWith("/v1/speech-to-text"));
-  assert.equal(st.init.body.get("model_id"), "scribe_v2");
+  assert.equal(st.init.body.get("model_id"), "scribe_v3");
+  assert.ok(st.init.body.getAll("keyterms").includes("CaddX"));
   assert.equal(st.init.body.get("file").size, 3);
   server.close();
 
