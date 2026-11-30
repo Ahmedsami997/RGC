@@ -193,6 +193,7 @@ function diagnostics() {
   ];
   if (nat.mediaVolume != null) parts.push(`volume: ${nat.mediaVolume}/${nat.mediaMax}`);
   if (muted) parts.push("CaddX muted");
+  if (baseSpeech.kind === "cloud") parts.push("mic level: " + (baseSpeech.lastDb != null ? baseSpeech.lastDb.toFixed(0) + " dB" : "-") + (baseSpeech.micFlat ? " (flat - timed listening)" : ""));
   if (baseSpeech.lastHeard) parts.push("last heard: “" + baseSpeech.lastHeard.slice(0, 40) + "”");
   if (lastIssue) parts.push("last issue: " + lastIssue);
   return parts.join(" · ");
@@ -850,6 +851,13 @@ setInterval(() => {
   setTimeout(() => { if (!active && state === "attract") avatar.setTalking(false); }, a.talkMs ?? 5000);
   setTimeout(() => { if (!active && state === "attract") setCaption(cfg.attractText?.[lang] || "", "hint"); }, (a.talkMs ?? 5000) + 4000);
 }, (cfg.attract && cfg.attract.everyMs) || 30000);
+
+// Live microphone meter: the ring around the mic button grows with what the mic hears.
+setInterval(() => {
+  const db = baseSpeech.kind === "cloud" && (baseSpeech.listening || wakeOn) ? baseSpeech.lastDb : null;
+  const lvl = db == null || !isFinite(db) ? 0 : Math.max(0, Math.min(1, (db + 65) / 45));
+  $("btnMic").style.setProperty("--mic-level", lvl.toFixed(2));
+}, 100);
 
 // Every few seconds: end abandoned conversations, nightly refresh.
 setInterval(() => {

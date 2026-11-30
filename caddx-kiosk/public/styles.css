@@ -390,3 +390,12 @@ html[dir="rtl"] .chips, html[dir="rtl"] .caption { direction: rtl; }
 .st-actions { display: flex; gap: 2vh; justify-content: flex-end; margin-top: 2vh; }
 .st-actions button { padding: 1.4vh 3.4vh; border-radius: 99px; background: var(--green); color: #062010; font-size: clamp(15px, 2.2vh, 26px); }
 .st-actions .st-close { background: var(--panel-2); color: var(--text); }
+
+/* Live microphone meter: a green ring around the mic button that grows with the sound heard. */
+.mic-btn { position: relative; }
+.mic-btn::after {
+  content: ""; position: absolute; inset: -1vh; border-radius: 50%; pointer-events: none;
+  border: .7vh solid rgba(163, 236, 122, .85);
+  transform: scale(calc(1 + var(--mic-level, 0) * .35)); opacity: calc(var(--mic-level, 0) * 1.2);
+  transition: transform .1s linear, opacity .1s linear;
+}
