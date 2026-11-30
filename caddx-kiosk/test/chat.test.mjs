@@ -97,3 +97,52 @@ test("avatar-token handler: 404 when not configured, proxies token when configur
   delete process.env.LIVEAVATAR_API_KEY;
   delete process.env.LIVEAVATAR_SANDBOX;
 });
+
+import { ttsHandler, sttHandler, voiceConfigHandler } from "../lib/voice.js";
+
+test("ElevenLabs voice: disabled without key, proxies TTS and STT with key", async () => {
+  delete process.env.ELEVENLABS_API_KEY;
+  let server = http.createServer(voiceConfigHandler).listen(0);
+  let r = await fetch(`http://127.0.0.1:${server.address().port}/`);
+  assert.deepEqual(await r.json(), { enabled: false });
+  server.close();
+
+  process.env.ELEVENLABS_API_KEY = "el-key";
+  process.env.ELEVENLABS_VOICE_ID = "voice-1";
+  const realFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (!u.startsWith("https://api.elevenlabs.io")) return realFetch(url, init);
+    calls.push({ u, init });
+    if (u.includes("/v1/text-to-speech/")) return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { "content-type": "audio/mpeg" } });
+    if (u.endsWith("/v1/speech-to-text")) return new Response(JSON.stringify({ text: "مرحبا", language_code: "ara" }), { status: 200 });
+    return new Response("{}", { status: 404 });
+  };
+
+  server = http.createServer(ttsHandler).listen(0);
+  r = await realFetch(`http://127.0.0.1:${server.address().port}/`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "Hello there", lang: "en" }) });
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get("content-type"), "audio/mpeg");
+  assert.deepEqual([...new Uint8Array(await r.arrayBuffer())], [1, 2, 3]);
+  const tts = calls.find((c) => c.u.includes("text-to-speech"));
+  assert.match(tts.u, /\/v1\/text-to-speech\/voice-1\/stream\?output_format=mp3_44100_64/);
+  assert.equal(tts.init.headers["xi-api-key"], "el-key");
+  const tb = JSON.parse(tts.init.body);
+  assert.equal(tb.model_id, "eleven_flash_v2_5");
+  assert.equal(tb.language_code, "en");
+  server.close();
+
+  server = http.createServer(sttHandler).listen(0);
+  r = await realFetch(`http://127.0.0.1:${server.address().port}/`, { method: "POST", headers: { "content-type": "audio/webm" }, body: new Uint8Array([9, 9, 9]) });
+  assert.equal(r.status, 200);
+  assert.deepEqual(await r.json(), { text: "مرحبا", lang: "ar" });
+  const st = calls.find((c) => c.u.endsWith("/v1/speech-to-text"));
+  assert.equal(st.init.body.get("model_id"), "scribe_v2");
+  assert.equal(st.init.body.get("file").size, 3);
+  server.close();
+
+  globalThis.fetch = realFetch;
+  delete process.env.ELEVENLABS_API_KEY;
+  delete process.env.ELEVENLABS_VOICE_ID;
+});

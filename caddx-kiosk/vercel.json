@@ -3,6 +3,8 @@
   "outputDirectory": "public",
   "functions": {
     "api/chat.js": { "maxDuration": 60, "includeFiles": "knowledge/**" },
-    "api/avatar-token.js": { "maxDuration": 20 }
+    "api/avatar-token.js": { "maxDuration": 20 },
+    "api/tts.js": { "maxDuration": 30 },
+    "api/stt.js": { "maxDuration": 30 }
   }
 }
