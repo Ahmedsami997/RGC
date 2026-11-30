@@ -346,3 +346,8 @@ html[dir="rtl"] .chips, html[dir="rtl"] .caption { direction: rtl; }
 .lite .avatar.pulse img, .lite .avatar.pulse video { filter: none; }
 
 .transcript .diag { margin: 0 0 1vh; font-size: clamp(11px, 1.5vh, 18px); color: var(--muted); opacity: .75; text-align: center; user-select: text; }
+
+/* Light mode: keep the photo presenter gently moving (cheap on any GPU) so he never looks frozen. */
+.lite .avatar:not(.live) { animation: breathe 4.5s ease-in-out infinite; }
+.lite body[data-state="speaking"] .avatar:not(.live) { animation: talk 2.6s ease-in-out infinite; }
+.lite .avatar.materialize:not(.live) { animation: materialize 1.2s ease-out both, breathe 4.5s 1.2s ease-in-out infinite; }

@@ -40,11 +40,22 @@ export class CloudSpeech extends Emitter {
   async mic() {
     if (this.stream && this.stream.getAudioTracks().some((t) => t.readyState === "live")) return true;
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
-      });
+      try {
+        this.stream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+        });
+      } catch (first) {
+        // Some kiosk microphones reject the extra options: try the plain microphone.
+        if (first && (first.name === "NotAllowedError" || first.name === "SecurityError")) throw first;
+        this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
     } catch (err) {
-      this.emit("stt-error", err && err.name === "NotAllowedError" ? "not-allowed" : "audio-capture");
+      const name = err && err.name;
+      const code = name === "NotAllowedError" || name === "SecurityError" ? "not-allowed"
+        : name === "NotReadableError" || name === "AbortError" ? "mic-busy"
+        : "audio-capture";
+      console.warn("[caddx] microphone error:", name, err && err.message);
+      this.emit("stt-error", code);
       return false;
     }
     if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)();
