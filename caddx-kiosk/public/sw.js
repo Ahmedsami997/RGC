@@ -1,7 +1,7 @@
 // Minimal service worker: makes CaddX installable as an app and shows the
 // screen even if the network blips. Always tries the network first so updates
 // appear immediately. API calls are never cached.
-const CACHE = "caddx-v1";
+const CACHE = "caddx-v2";
 const SHELL = ["./", "index.html", "styles.css", "config.js", "js/app.js", "js/speech.js", "js/presence.js", "js/avatar.js", "assets/avatar.jpg", "assets/icon-192.png"];
 
 self.addEventListener("install", (e) => {
@@ -18,7 +18,8 @@ self.addEventListener("fetch", (e) => {
   e.respondWith(
     fetch(e.request)
       .then((res) => {
-        if (res.ok && !url.pathname.endsWith(".wasm")) {
+        // Don't cache big media (videos arrive in partial 206 pieces) or the face-detection runtime.
+        if (res.status === 200 && !/\.(wasm|mp4|webm)$/.test(url.pathname)) {
           const copy = res.clone();
           caches.open(CACHE).then((c) => c.put(e.request, copy));
         }
