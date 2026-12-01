@@ -489,6 +489,7 @@ async function ask(text) {
   } catch (err) {
     if (my !== turn) return; // interrupted on purpose
     console.warn("[caddx] chat failed:", err);
+    if (/HTTP 403/.test(err.message)) reportVoiceProblem("answering", "blocked by the Vercel Security Checkpoint (turn off Attack Challenge Mode / Bot Protection in Vercel → Firewall)");
     if (gotText) { onReplyDone(my); return; }
     history.pop();
     renderTranscript();
@@ -882,8 +883,10 @@ async function checkCloudVoice() {
     const timer = setTimeout(() => ctrl.abort(), 12000);
     const r = await fetch(base + "api/voice", { cache: "no-store", signal: ctrl.signal });
     clearTimeout(timer);
-    const info = r.ok ? await r.json() : {};
-    cloudVoiceStatus = info.enabled ? "on" : r.ok ? "off (no ELEVENLABS_API_KEY on server)" : "error " + r.status;
+    const blocked = (r.headers.get("content-type") || "").includes("text/html");
+    const info = r.ok && !blocked ? await r.json() : {};
+    cloudVoiceStatus = info.enabled ? "on" : blocked ? "BLOCKED by Vercel Security Checkpoint" : r.ok ? "off (no ELEVENLABS_API_KEY on server)" : "error " + r.status;
+    if (blocked) reportVoiceProblem("connecting", "blocked by the Vercel Security Checkpoint (turn off Attack Challenge Mode / Bot Protection in Vercel → Firewall)");
     if (info.enabled) {
       if (baseSpeech.kind !== "cloud") {
         const cloud = new CloudSpeech(cfg);
@@ -908,13 +911,14 @@ async function checkCloudVoice() {
 }
 
 /** Voice service problems (credits, key, server) are shown once in a while, never silently. */
-let lastProblemShown = 0;
+let lastProblemShown = -Infinity;
 function reportVoiceProblem(what, code) {
   lastIssue = `voice service ${what} failed: ${code}`;
   console.warn("[caddx]", lastIssue);
   if (performance.now() - lastProblemShown > 120000) {
     lastProblemShown = performance.now();
-    banner(`CaddX voice service problem (${what}: ${code}). Check the ElevenLabs account/credits and ELEVENLABS_API_KEY in Vercel.`, 12000);
+    const hint = /Vercel Security Checkpoint/.test(code) ? "" : " Check the ElevenLabs account/credits and ELEVENLABS_API_KEY in Vercel.";
+    banner(`CaddX can't ${what === "speaking" ? "speak" : what === "listening" ? "listen" : "connect"}: ${code}.${hint}`, 15000);
   }
 }
 

@@ -162,6 +162,11 @@ export class CloudSpeech extends Emitter {
           try {
             const r = await fetch(this.api("stt"), { method: "POST", headers: this.headers({ "Content-Type": blob.type }), body: blob });
             if (!r.ok) {
+              if ((r.headers.get("content-type") || "").includes("text/html")) {
+                this.emit("stt-error", "service-blocked by the Vercel Security Checkpoint (turn off Attack Challenge Mode / Bot Protection in Vercel → Firewall)");
+                this.emit("stt-end", { gotFinal: false });
+                return;
+              }
               // Voice service problem (key, credits, server): say so instead of failing silently.
               let detail = "";
               try { const j = await r.json(); detail = j.status ? " (ElevenLabs " + j.status + ")" : ""; } catch {}
@@ -248,7 +253,11 @@ export class CloudSpeech extends Emitter {
       body: JSON.stringify({ text, lang }),
       signal: ctrl.signal,
     }).then((r) => {
-      if (!r.ok) { this.emit("tts-error", "service-" + r.status); throw new Error("tts " + r.status); }
+      if (!r.ok) {
+        const html = (r.headers.get("content-type") || "").includes("text/html");
+        this.emit("tts-error", html ? "blocked by the Vercel Security Checkpoint (turn off Attack Challenge Mode / Bot Protection in Vercel → Firewall)" : "service-" + r.status);
+        throw new Error("tts " + r.status);
+      }
       return r.blob();
     }).then((b) => URL.createObjectURL(b));
     p.ctrl = ctrl;
