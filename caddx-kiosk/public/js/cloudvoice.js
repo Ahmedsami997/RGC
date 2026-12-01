@@ -17,6 +17,15 @@ function looksLikeNoise(text, voicedMs) {
   return NOISE_PHRASES.test(t) && voicedMs < 700;
 }
 
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(String(fr.result).split(",")[1] || "");
+    fr.onerror = reject;
+    fr.readAsDataURL(blob);
+  });
+}
+
 export class CloudSpeech extends Emitter {
   constructor(cfg) {
     super();
@@ -35,6 +44,65 @@ export class CloudSpeech extends Emitter {
     this.stream = null;
     this.analyser = null;
     this.buf = null;
+    this.seq = 0;
+    // Inside the CaddX Android app (v5+): play and record with Android's own audio.
+    const n = window.CaddxNative;
+    this.native = n && typeof n.playAudio === "function" && typeof n.startRecording === "function" ? n : null;
+    this.nativeWait = new Map();
+    if (this.native) window.__caddxNativeAudio = (ev) => this.onNative(ev);
+  }
+
+  onNative(ev) {
+    switch (ev.type) {
+      case "audio-start": { const w = this.nativeWait.get(ev.id); if (w) w.start(); break; }
+      case "audio-done": { const w = this.nativeWait.get(ev.id); if (w) w.done(); break; }
+      case "rec-level": this.lastDb = ev.db; break;
+      case "rec-speech": if (ev.id === this.recId) this.emit("stt-speech"); break;
+      case "rec-none":
+        if (ev.id !== this.recId) break;
+        this.recId = null; this.listening = false;
+        this.emit("stt-end", { gotFinal: false });
+        break;
+      case "rec-error":
+        if (ev.id !== this.recId) break;
+        this.recId = null; this.listening = false;
+        this.emit("stt-error", ev.code || "audio-capture");
+        this.emit("stt-end", { gotFinal: false });
+        break;
+      case "rec-done": {
+        if (ev.id !== this.recId) break;
+        this.recId = null; this.listening = false;
+        const bin = atob(ev.wav || "");
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        this.transcribe(new Blob([bytes], { type: "audio/wav" }), ev.timed ? 200 : 1000);
+        break;
+      }
+    }
+  }
+
+  /** Sends a recording to the speech service and emits stt-final / stt-end. */
+  async transcribe(blob, voicedMs) {
+    this.emit("stt-partial", "…");
+    try {
+      const r = await fetch(this.api("stt"), { method: "POST", headers: this.headers({ "Content-Type": blob.type }), body: blob });
+      if (!r.ok) {
+        const html = (r.headers.get("content-type") || "").includes("text/html");
+        this.emit("stt-error", "service-" + (html ? "blocked by the Vercel Security Checkpoint (turn off Attack Challenge Mode / Bot Protection in Vercel → Firewall)" : r.status));
+        this.emit("stt-end", { gotFinal: false });
+        return;
+      }
+      const data = await r.json();
+      let text = (data.text || "").replace(/\(.*?\)|\[.*?\]/g, "").trim();
+      this.lastHeard = text;
+      if (data.langDetected === "other" && !/[A-Za-z\u0600-\u06FF]/.test(text)) text = "";
+      if (text && looksLikeNoise(text, voicedMs)) text = "";
+      if (text) this.emit("stt-final", text);
+      this.emit("stt-end", { gotFinal: Boolean(text) });
+    } catch {
+      this.emit("stt-error", "network");
+      this.emit("stt-end", { gotFinal: false });
+    }
   }
 
   api(path) {
@@ -117,6 +185,13 @@ export class CloudSpeech extends Emitter {
       const quietGap = this.cfg.voice?.afterSpeakMs ?? 700;
       if (sinceSpoke < quietGap) await new Promise((r) => setTimeout(r, quietGap - sinceSpoke));
       if (this.cur !== tok) return;
+      if (this.native) {
+        // Android records with its own microphone API and detects speech itself.
+        this.cur = null;
+        this.recId = "r" + (++this.seq);
+        this.native.startRecording(this.recId, Boolean(opts.wake));
+        return;
+      }
       if (!(await this.mic()) || this.cur !== tok) { if (this.cur === tok) { this.cur = null; this.listening = false; } return; }
 
       const types = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"];
@@ -235,6 +310,7 @@ export class CloudSpeech extends Emitter {
   }
 
   stopListening() {
+    if (this.native && this.recId) { this.recId = null; try { this.native.stopRecording(); } catch {} }
     const tok = this.cur;
     this.cur = null;
     this.listening = false;
@@ -259,7 +335,7 @@ export class CloudSpeech extends Emitter {
         throw new Error("tts " + r.status);
       }
       return r.blob();
-    }).then((b) => URL.createObjectURL(b));
+    });
     p.ctrl = ctrl;
     p.catch(() => {});
     return p;
@@ -280,10 +356,12 @@ export class CloudSpeech extends Emitter {
     // Android puts audio into quiet "phone call" mode while a microphone is open: close it
     // while CaddX speaks (barge-in is off by default, so nothing needs to listen now).
     if (!this.bargeArmed && !this.listening) this.releaseMic();
-    let url;
-    try { url = await item.audio; } catch { url = null; }
-    if (this.playing !== item) { if (url) URL.revokeObjectURL(url); return; } // stopped meanwhile
-    if (!url) { this.playNext(); return; }
+    let blob;
+    try { blob = await item.audio; } catch { blob = null; }
+    if (this.playing !== item) return; // stopped meanwhile
+    if (!blob) { this.playNext(); return; }
+    if (this.native) { this.playNative(item, blob); return; }
+    const url = URL.createObjectURL(blob);
     const a = this.audio;
     const done = () => {
       clearInterval(item.pulse);
@@ -324,7 +402,32 @@ export class CloudSpeech extends Emitter {
     }
   }
 
+  /** Inside the CaddX Android app: Android plays the voice itself (reliable on kiosk panels). */
+  async playNative(item, blob) {
+    const id = "a" + (++this.seq);
+    let b64;
+    try { b64 = await blobToBase64(blob); } catch { b64 = null; }
+    if (this.playing !== item) return;
+    if (!b64) { this.playNext(); return; }
+    let finished = false;
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      clearInterval(item.pulse);
+      clearTimeout(item.guard);
+      this.nativeWait.delete(id);
+      if (this.playing === item) this.playNext();
+    };
+    this.nativeWait.set(id, {
+      start: () => { this.emit("tts-start", item); item.pulse = setInterval(() => this.emit("tts-word"), 180); },
+      done,
+    });
+    item.guard = setTimeout(done, 30000); // never wait forever
+    this.native.playAudio(id, b64);
+  }
+
   stopSpeaking() {
+    if (this.native) { try { this.native.stopAudio(); } catch {} }
     for (const q of this.queue) { try { q.audio.ctrl?.abort(); } catch {} }
     this.queue = [];
     const it = this.playing;
