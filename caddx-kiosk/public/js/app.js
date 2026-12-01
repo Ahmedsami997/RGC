@@ -28,7 +28,7 @@ const TEXT = {
     noStt: "This screen can't recognise speech by itself. Add ELEVENLABS_API_KEY in Vercel (Settings → Environment Variables) and redeploy — meanwhile, tap the keyboard to type.",
     sttNetwork: "Voice recognition needs an internet connection. Retrying…",
     goodbye: "You're welcome! Enjoy your day at Royal Golf Club.",
-    noTts: "This screen has no built-in voice, so CaddX speaks through the live presenter only.",
+    noTts: "This screen has no voice installed. Install the free “SherpaTTS” app (F-Droid), download a voice in it, and restart CaddX.",
     camBlocked: "Camera unavailable — tap the mic to start talking.",
   },
   ar: {
@@ -43,7 +43,7 @@ const TEXT = {
     noStt: "هذه الشاشة لا تتعرف على الكلام بنفسها. أضف ELEVENLABS_API_KEY في Vercel ثم أعد النشر — وحتى ذلك الحين اضغط على لوحة المفاتيح للكتابة.",
     sttNetwork: "التعرف على الصوت يحتاج اتصالاً بالإنترنت. جارٍ إعادة المحاولة…",
     goodbye: "العفو! أتمنى لك يوماً ممتعاً في نادي الغولف الملكي.",
-    noTts: "لا يوجد صوت مدمج في هذه الشاشة، لذلك يتحدث كادكس عبر المقدم المباشر فقط.",
+    noTts: "لا يوجد صوت مثبت في هذه الشاشة. ثبّت تطبيق «SherpaTTS» المجاني (F-Droid) وحمّل صوتاً فيه، ثم أعد تشغيل كادكس.",
     camBlocked: "الكاميرا غير متاحة — اضغط على الميكروفون لبدء التحدث.",
   },
 };
@@ -83,7 +83,7 @@ const lite = perfParam ? perfParam === "lite" : cfg.performance === "lite" || (c
 document.documentElement.classList.toggle("lite", lite);
 
 /* ---------- wake word: "Hi CaddX" ---------- */
-const WAKE_NAME = /(?:\b(?:cadd?(?:x|ex|ix|ax|ies|ie|y|ic|eks|ecks)|kadd?(?:x|ex|ix|ax|ie|y|eks)|cad ?x|cat ?x|katx|catics?)\b|كاد ?كس|كادكس|كاديكس|كادي)/i;
+const WAKE_NAME = /(?:\b(?:cadd?(?:x|ex|ix|ax|ies|ie|y|ic|eks|ecks|dy)|kadd?(?:x|ex|ix|ax|ie|y|eks)|cad ?x|cat ?x|katx|catics?|katie|kady|cadie|cat checks|cad ex|card ex)\b|كاد ?كس|كادكس|كاديكس|كادي)/i;
 const WAKE_HELLO = /^(?:hi|hey|hello|hallo|hiya|ok|okay|marhaba|مرحبا|مرحبًا|هلا|هاي|السلام عليكم|سلام)(?=$|[\s,.!?؟،])/i;
 /** Returns null, or { rest } = the words said after the wake word ("hi caddx what time do you open" -> "what time do you open"). */
 function matchWake(text) {
@@ -606,7 +606,7 @@ if (live) {
 let noTtsShown = false;
 speech.on("tts-unavailable", () => {
   lastIssue = "screen has no text-to-speech";
-  if (!noTtsShown) { noTtsShown = true; banner(t("noTts"), 8000); }
+  if (!noTtsShown) { noTtsShown = true; banner(t("noTts"), 20000); }
   if (active && live && !liveDisabled && speech.active !== live) {
     connectLive().then((ok) => { if (ok && active) { activateLive(); if (state === "listening") listen(); } });
   }
@@ -765,7 +765,7 @@ $("btnChat").addEventListener("click", () => { renderTranscript(); $("drawer").h
 $("btnCloseDrawer").addEventListener("click", () => ($("drawer").hidden = true));
 $("btnSelfTest").addEventListener("click", () => {
   $("drawer").hidden = true;
-  runSelfTest({ cfg, presence, stopConversation: () => { if (active) endSession(); speech.stopListening(true); wakeOn = false; } });
+  runSelfTest({ cfg, presence, speech, stopConversation: () => { if (active) endSession(); speech.stopListening(true); wakeOn = false; } });
 });
 document.querySelectorAll(".lang").forEach((b) => b.addEventListener("click", () => { touch(); setLang(b.dataset.lang); }));
 
@@ -834,7 +834,7 @@ async function begin() {
   avatar.materialize();
   warmUp();
   if (new URLSearchParams(location.search).get("selftest") === "1") {
-    setTimeout(() => runSelfTest({ cfg, presence, stopConversation: () => { speech.stopListening(true); wakeOn = false; } }), 1500);
+    setTimeout(() => runSelfTest({ cfg, presence, speech, stopConversation: () => { speech.stopListening(true); wakeOn = false; } }), 1500);
   }
 }
 

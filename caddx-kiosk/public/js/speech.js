@@ -281,6 +281,7 @@ class NativeSpeech extends Emitter {
             // native sound/recording events for the cloud voice engine (cloudvoice.js)
             if (typeof window.__caddxNativeAudio === "function") window.__caddxNativeAudio(ev);
             break;
+          case "tts-available": this.ttsSupported = true; break;
           case "tts-unavailable":
             this.ttsSupported = false;
             this.pending = 0;

@@ -5,7 +5,7 @@
 //   4. Camera
 // Open it from the conversation panel ("Run sound & mic test") or with ?selftest=1.
 
-export async function runSelfTest({ cfg, presence, stopConversation }) {
+export async function runSelfTest({ cfg, presence, speech, stopConversation }) {
   stopConversation?.();
   const base = cfg.apiBase ? cfg.apiBase.replace(/\/+$/, "") + "/" : "";
   const headers = (extra = {}) => ({ ...extra, ...(cfg.kioskKey ? { "X-Caddx-Key": cfg.kioskKey } : {}) });
@@ -28,8 +28,9 @@ export async function runSelfTest({ cfg, presence, stopConversation }) {
   const heard = box.querySelector(".st-heard");
   let cancelled = false;
   const close = () => { cancelled = true; box.remove(); };
-  box.querySelector(".st-close").onclick = close;
-  box.querySelector(".st-again").onclick = () => { close(); runSelfTest({ cfg, presence, stopConversation }); };
+  // Closing restarts CaddX cleanly (listening resumes from the start).
+  box.querySelector(".st-close").onclick = () => { close(); location.reload(); };
+  box.querySelector(".st-again").onclick = () => { close(); runSelfTest({ cfg, presence, speech, stopConversation }); };
 
   const step = (title) => {
     const li = document.createElement("li");
@@ -64,7 +65,18 @@ export async function runSelfTest({ cfg, presence, stopConversation }) {
     const done = step("2. Sound (you should hear a sentence now)");
     let vol = "";
     try { const i = JSON.parse(window.CaddxNative?.info?.() || "{}"); if (i.mediaVolume != null) vol = ` · screen media volume ${i.mediaVolume}/${i.mediaMax}`; } catch {}
-    if (!cloud) done(false, "skipped - no cloud voice" + vol);
+    if (!cloud && speech && speech.kind === "native") {
+      // Offline voice: the screen's own text-to-speech engine (e.g. SherpaTTS).
+      const result = await new Promise((resolve) => {
+        let finished = false;
+        const fin = (r) => { if (!finished) { finished = true; resolve(r); } };
+        speech.on("tts-start", () => fin("played"));
+        speech.on("tts-unavailable", () => fin("no voice engine installed - install SherpaTTS (F-Droid) and download a voice in it"));
+        setTimeout(() => fin(speech.ttsSupported ? "the voice engine did not start speaking (open SherpaTTS once and download a voice)" : "no voice engine installed - install SherpaTTS (F-Droid) and download a voice in it"), 12000);
+        speech.speak("This is CaddX. Sound test. Can you hear me?", "en");
+      });
+      done(result === "played" ? true : false, (result === "played" ? "the screen's voice is speaking - if you heard nothing, turn the volume up" : result) + vol);
+    } else if (!cloud) done(false, "skipped - no voice service" + vol);
     else {
       try {
         window.CaddxNative?.unmute?.();
@@ -139,7 +151,26 @@ export async function runSelfTest({ cfg, presence, stopConversation }) {
       // transcription
       const tDone = step("4. Understanding speech (ElevenLabs)");
       if (!rec) tDone(false, "this screen can't record audio (MediaRecorder missing)");
-      else if (!cloud) tDone(false, "skipped - no cloud voice");
+      else if (!cloud && speech && speech.kind === "native") {
+        // Offline recognition on the screen (Vosk inside the CaddX app v6+).
+        heard.hidden = false;
+        heard.textContent = "Say “Hi CaddX” again now…";
+        const text = await new Promise((resolve) => {
+          let finished = false;
+          const fin = (r) => { if (!finished) { finished = true; resolve(r); } };
+          speech.on("stt-final", (t) => fin(t));
+          speech.on("stt-end", ({ gotFinal } = {}) => { if (!gotFinal) setTimeout(() => fin(""), 300); });
+          speech.on("stt-error", (c) => { if (c === "not-supported") fin(null); });
+          setTimeout(() => fin(""), 14000);
+          speech.listen("en");
+        });
+        speech.stopListening(true);
+        heard.textContent = text ? `CaddX heard: “${text}”` : "CaddX heard: (nothing)";
+        if (text === null) tDone(false, "offline speech recognition not available - install CaddX app v6");
+        else if (!text) tDone(false, "no words recognised - speak louder/closer");
+        else tDone(true, "offline recognition works");
+      }
+      else if (!cloud) tDone(false, "skipped - no speech service");
       else if (blob) {
         try {
           const r = await fetch(base + "api/stt", { method: "POST", headers: headers({ "Content-Type": blob.type }), body: blob, signal: timeout(20000) });
