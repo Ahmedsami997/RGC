@@ -88,7 +88,9 @@ export class CloudSpeech extends Emitter {
       const r = await fetch(this.api("stt"), { method: "POST", headers: this.headers({ "Content-Type": blob.type }), body: blob });
       if (!r.ok) {
         const html = (r.headers.get("content-type") || "").includes("text/html");
-        this.emit("stt-error", "service-" + (html ? "blocked by the Vercel Security Checkpoint (turn off Attack Challenge Mode / Bot Protection in Vercel → Firewall)" : r.status));
+        let detail = "";
+        if (!html) { try { const j = await r.json(); detail = j.status ? " (ElevenLabs " + j.status + (j.reason ? " – " + j.reason : "") + ")" : ""; } catch {} }
+        this.emit("stt-error", "service-" + (html ? "blocked by the Vercel Security Checkpoint (turn off Attack Challenge Mode / Bot Protection in Vercel → Firewall)" : r.status + detail));
         this.emit("stt-end", { gotFinal: false });
         return;
       }
@@ -244,7 +246,7 @@ export class CloudSpeech extends Emitter {
               }
               // Voice service problem (key, credits, server): say so instead of failing silently.
               let detail = "";
-              try { const j = await r.json(); detail = j.status ? " (ElevenLabs " + j.status + ")" : ""; } catch {}
+              try { const j = await r.json(); detail = j.status ? " (ElevenLabs " + j.status + (j.reason ? " – " + j.reason : "") + ")" : ""; } catch {}
               this.emit("stt-error", "service-" + r.status + detail);
               this.emit("stt-end", { gotFinal: false });
               return;
@@ -331,7 +333,8 @@ export class CloudSpeech extends Emitter {
     }).then((r) => {
       if (!r.ok) {
         const html = (r.headers.get("content-type") || "").includes("text/html");
-        this.emit("tts-error", html ? "blocked by the Vercel Security Checkpoint (turn off Attack Challenge Mode / Bot Protection in Vercel → Firewall)" : "service-" + r.status);
+        if (html) this.emit("tts-error", "blocked by the Vercel Security Checkpoint (turn off Attack Challenge Mode / Bot Protection in Vercel → Firewall)");
+        else r.json().then((j) => this.emit("tts-error", r.status + (j.status ? " (ElevenLabs " + j.status + (j.reason ? " – " + j.reason : "") + ")" : ""))).catch(() => this.emit("tts-error", String(r.status)));
         throw new Error("tts " + r.status);
       }
       return r.blob();

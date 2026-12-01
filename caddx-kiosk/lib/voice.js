@@ -40,6 +40,17 @@ function guard(req, res, limitPerMin) {
 }
 const hits = new Map();
 
+/** ElevenLabs' own short reason (e.g. "missing_permissions", "quota_exceeded", "detected_unusual_activity"). */
+function elevenReason(raw) {
+  try {
+    const d = typeof raw === "string" ? JSON.parse(raw) : raw;
+    const det = d && d.detail;
+    if (det && typeof det === "object") return [det.status, det.message].filter(Boolean).join(": ").slice(0, 220);
+    if (typeof det === "string") return det.slice(0, 220);
+  } catch {}
+  return "";
+}
+
 async function readRaw(req, max) {
   if (Buffer.isBuffer(req.body)) return req.body; // express.raw
   if (req.readableEnded && req.body && typeof req.body === "object") return Buffer.from(JSON.stringify(req.body));
@@ -101,7 +112,7 @@ export async function ttsHandler(req, res) {
     if (!r.ok || !r.body) {
       const msg = await r.text().catch(() => "");
       console.error("[caddx] ElevenLabs TTS error:", r.status, msg.slice(0, 300));
-      return json(res, 502, { error: "tts", status: r.status });
+      return json(res, 502, { error: "tts", status: r.status, reason: elevenReason(msg) });
     }
     res.statusCode = 200;
     res.setHeader("Content-Type", "audio/mpeg");
@@ -146,7 +157,7 @@ export async function sttHandler(req, res) {
     const data = await r.json().catch(() => ({}));
     if (!r.ok) {
       console.error("[caddx] ElevenLabs STT error:", r.status, JSON.stringify(data).slice(0, 300));
-      return json(res, 502, { error: "stt", status: r.status });
+      return json(res, 502, { error: "stt", status: r.status, reason: elevenReason(data) });
     }
     const code = String(data.language_code || "").toLowerCase();
     const known = code.startsWith("ar") ? "ar" : code.startsWith("en") ? "en" : "other";
