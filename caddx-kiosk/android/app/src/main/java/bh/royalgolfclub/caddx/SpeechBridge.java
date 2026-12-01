@@ -69,12 +69,16 @@ public class SpeechBridge {
     private static final int[] QUIET_STREAMS = {
             AudioManager.STREAM_MUSIC, AudioManager.STREAM_NOTIFICATION, AudioManager.STREAM_SYSTEM };
     private final Runnable unquiet = this::setQuietNow;
+
+    // Native playback + recording (used by the page's cloud voice inside this app).
+    private final NativeAudio nativeAudio;
     private Thread bargeInThread;
 
     public SpeechBridge(Context context, WebView webView) {
         this.context = context.getApplicationContext();
         this.webView = webView;
         this.audio = (AudioManager) this.context.getSystemService(Context.AUDIO_SERVICE);
+        this.nativeAudio = new NativeAudio(this.context, this::dispatch);
         // Safety: make sure media sound is not left muted (e.g. if the app was closed while listening).
         if (audio != null) {
             try { audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0); } catch (Exception ignored) { }
@@ -338,6 +342,30 @@ public class SpeechBridge {
         return best;
     }
 
+    /* ===================== native sound for the cloud voice ===================== */
+
+    /** Plays CaddX's voice (base64 MP3/WAV) through the media speaker. */
+    @JavascriptInterface
+    public void playAudio(final String id, final String base64) {
+        main.post(() -> { setQuietNow(); nativeAudio.play(id, base64); });
+    }
+
+    @JavascriptInterface
+    public void stopAudio() {
+        main.post(() -> nativeAudio.stopPlayback(true));
+    }
+
+    /** Records one utterance with the device microphone; result arrives as rec-done (WAV). */
+    @JavascriptInterface
+    public void startRecording(final String id, final boolean wake) {
+        main.post(() -> { stopBargeInBlocking(); nativeAudio.startRecording(id, wake); });
+    }
+
+    @JavascriptInterface
+    public void stopRecording() {
+        main.post(nativeAudio::stopRecording);
+    }
+
     /** Diagnostics for the page: media volume level (0 = silent). */
     @JavascriptInterface
     public String info() {
@@ -345,7 +373,7 @@ public class SpeechBridge {
         try { vol = audio.getStreamVolume(AudioManager.STREAM_MUSIC); max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC); } catch (Exception ignored) { }
         boolean stt = false;
         try { stt = SpeechRecognizer.isRecognitionAvailable(context); } catch (Exception ignored) { }
-        return "{\"mediaVolume\":" + vol + ",\"mediaMax\":" + max + ",\"tts\":" + (ttsReady && !ttsFailed) + ",\"stt\":" + stt + "}";
+        return "{\"mediaVolume\":" + vol + ",\"mediaMax\":" + max + ",\"tts\":" + (ttsReady && !ttsFailed) + ",\"stt\":" + stt + "," + nativeAudio.info() + "}";
     }
 
     /** Called by the page before it plays sound itself (e.g. the live avatar). */
@@ -450,6 +478,7 @@ public class SpeechBridge {
     public void stopAll() {
         main.post(() -> {
             setQuietNow();
+            nativeAudio.release();
             stopBargeInBlocking();
             if (recognizer != null) recognizer.cancel();
             listening = false;
@@ -461,6 +490,7 @@ public class SpeechBridge {
     public void release() {
         main.post(() -> {
             setQuietNow();
+            nativeAudio.release();
             stopBargeInBlocking();
             if (recognizer != null) { recognizer.destroy(); recognizer = null; }
             if (tts != null) { tts.shutdown(); tts = null; }

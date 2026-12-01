@@ -276,6 +276,11 @@ class NativeSpeech extends Emitter {
             if (this.pending === 0) this.emit("tts-idle");
             break;
           case "barge-in": this.emit("barge-in"); break;
+          case "audio-start": case "audio-done":
+          case "rec-level": case "rec-speech": case "rec-done": case "rec-none": case "rec-error":
+            // native sound/recording events for the cloud voice engine (cloudvoice.js)
+            if (typeof window.__caddxNativeAudio === "function") window.__caddxNativeAudio(ev);
+            break;
           case "tts-unavailable":
             this.ttsSupported = false;
             this.pending = 0;
