@@ -91,7 +91,21 @@ This stops casual use of your address, but the key is still visible in the page 
 
 ---
 
-## 6a. ElevenLabs cloud voice (for screens without built-in speech)
+## 6. Free offline voice on Android screens (recommended for Dahua / Huawei IdeaHub)
+
+Screens without Google services can't recognise speech or speak by themselves. **CaddX app v6** handles both for free and offline:
+
+- **Listening:** offline speech recognition (Vosk) is built into the app, using an English model of about 40 MB. It's used automatically when the screen has no speech service.
+- **Speaking:** install the free voice app **SherpaTTS** once per screen:
+  1. Open **https://f-droid.org/en/packages/org.woheller69.ttsengine/** on the screen and tap **Download APK**. Install it, allowing "unknown apps" if asked.
+  2. Open **SherpaTTS** and download a voice: an English male voice (for example *en_US ryan* or *en_GB alan*), and an Arabic voice (*ar_JO kareem*) if you want Arabic.
+  3. Optional: in **Android Settings → Text-to-speech output**, choose **SherpaTTS** as the preferred engine. CaddX uses it automatically anyway.
+  4. Close CaddX and open it again.
+
+The ElevenLabs cloud voice is switched off (`cloudVoice: false` in `public/config.js`).
+Offline listening currently understands **English**. Arabic questions can still be typed.
+
+## 6b. ElevenLabs cloud voice (for screens without built-in speech)
 
 Some Android panels, such as the Dahua 86", have no Google services. They can't recognise speech or speak by themselves.
 With an ElevenLabs key, CaddX hears and speaks through ElevenLabs instead, in natural English and Arabic. The language is detected automatically.

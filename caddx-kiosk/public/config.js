@@ -68,7 +68,7 @@ window.CADDX_CONFIG = {
 
   // Cloud voice (ElevenLabs): used automatically when ELEVENLABS_API_KEY is set on the server.
   // Set to false to always use the screen's own voice.
-  cloudVoice: true,
+  cloudVoice: false, // off: CaddX uses the free offline voice (app v6 + SherpaTTS)
 
   // Graphics: "auto" = light effects on Android screens (smooth on big 4K panels), full on PCs.
   // "lite" = always light, "full" = always all effects. You can also add ?perf=lite to the URL.

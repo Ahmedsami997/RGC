@@ -72,6 +72,13 @@ public class SpeechBridge {
 
     // Native playback + recording (used by the page's cloud voice inside this app).
     private final NativeAudio nativeAudio;
+
+    // Offline speech recognition (Vosk) for screens without a speech recognition service.
+    private final VoskStt vosk;
+    private boolean usingVosk = false;
+
+    // Free offline voice engine the club installs from F-Droid (preferred when present).
+    private static final String SHERPA_TTS = "org.woheller69.ttsengine";
     private Thread bargeInThread;
 
     public SpeechBridge(Context context, WebView webView) {
@@ -79,13 +86,20 @@ public class SpeechBridge {
         this.webView = webView;
         this.audio = (AudioManager) this.context.getSystemService(Context.AUDIO_SERVICE);
         this.nativeAudio = new NativeAudio(this.context, this::dispatch);
+        this.vosk = new VoskStt(this.context, this::dispatch);
+        main.post(() -> {
+            boolean system = false;
+            try { system = SpeechRecognizer.isRecognitionAvailable(this.context); } catch (Exception ignored) { }
+            if (!system) vosk.load(); // prepare offline recognition in the background
+        });
         // Safety: make sure media sound is not left muted (e.g. if the app was closed while listening).
         if (audio != null) {
             try { audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0); } catch (Exception ignored) { }
         }
         main.post(this::initTts);
         // If no engine answers within 6 seconds, treat text-to-speech as unavailable.
-        main.postDelayed(() -> { if (!ttsReady && !ttsFailed) failTts(); }, 6000);
+        // Offline voice engines can take a while to load their voice: wait up to 20 s.
+        main.postDelayed(() -> { if (!ttsReady && !ttsFailed) failTts(); }, 20000);
     }
 
     /* ======================= events to JavaScript ======================= */
@@ -138,10 +152,13 @@ public class SpeechBridge {
                 return;
             }
             if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-                dispatch("stt-error", "code", "not-supported");
-                dispatch("stt-end", "gotFinal", false);
+                // No Google speech service on this screen: recognise offline with Vosk.
+                usingVosk = true;
+                listening = true;
+                vosk.start();
                 return;
             }
+            usingVosk = false;
             if (recognizer == null) {
                 recognizer = SpeechRecognizer.createSpeechRecognizer(context);
                 recognizer.setRecognitionListener(listener);
@@ -174,6 +191,7 @@ public class SpeechBridge {
         main.post(() -> {
             listening = false;
             sessionEnded = true; // the page asked to stop: no stt-end needed
+            vosk.stop();
             if (recognizer != null) recognizer.cancel();
             quietOffLater();
         });
@@ -251,7 +269,9 @@ public class SpeechBridge {
     /* ============================ speaking ============================ */
 
     private void initTts() {
-        tts = new TextToSpeech(context, status -> {
+        String engine = null;
+        try { context.getPackageManager().getPackageInfo(SHERPA_TTS, 0); engine = SHERPA_TTS; } catch (Exception ignored) { }
+        TextToSpeech.OnInitListener onInit = status -> {
             ttsReady = status == TextToSpeech.SUCCESS;
             if (!ttsReady) {
                 Log.w(TAG, "Text-to-speech engine failed to start");
@@ -270,10 +290,12 @@ public class SpeechBridge {
                 @Override public void onRangeStart(String id, int start, int end, int frame) { dispatch("tts-word"); }
             });
             main.post(() -> {
+                if (ttsFailed) { ttsFailed = false; dispatch("tts-available"); } // engine came up late
                 for (String[] p : pendingSpeech) speakNow(p[0], p[1], p[2]);
                 pendingSpeech.clear();
             });
-        });
+        };
+        tts = engine != null ? new TextToSpeech(context, onInit, engine) : new TextToSpeech(context, onInit);
     }
 
     /** No voice engine: tell the page, and finish anything waiting so nothing hangs. */
@@ -480,6 +502,7 @@ public class SpeechBridge {
             setQuietNow();
             nativeAudio.release();
             stopBargeInBlocking();
+            vosk.stop();
             if (recognizer != null) recognizer.cancel();
             listening = false;
             sessionEnded = true;
@@ -492,6 +515,7 @@ public class SpeechBridge {
             setQuietNow();
             nativeAudio.release();
             stopBargeInBlocking();
+            vosk.shutdown();
             if (recognizer != null) { recognizer.destroy(); recognizer = null; }
             if (tts != null) { tts.shutdown(); tts = null; }
             ttsReady = false;

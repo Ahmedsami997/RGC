@@ -39,6 +39,16 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      # Offline speech recognition model (Vosk, English, ~40 MB) bundled into the app.
+      - name: Download offline speech model
+        run: |
+          mkdir -p app/src/main/assets /tmp/vosk
+          curl -fsSL --retry 3 -o /tmp/vosk/model.zip https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
+          unzip -q /tmp/vosk/model.zip -d /tmp/vosk
+          rm -rf app/src/main/assets/model-en-us
+          mv /tmp/vosk/vosk-model-small-en-us-0.15 app/src/main/assets/model-en-us
+          echo "vosk-model-small-en-us-0.15" > app/src/main/assets/model-en-us/uuid
+          du -sh app/src/main/assets/model-en-us
       # GitHub's ubuntu runners already include the Android SDK (ANDROID_HOME).
       - name: Build APK
         env:
