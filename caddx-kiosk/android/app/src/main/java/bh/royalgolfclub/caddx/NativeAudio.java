@@ -187,7 +187,10 @@ public class NativeAudio {
             rec.startRecording();
             while (recording && id.equals(recId)) {
                 int n = rec.read(buf, 0, buf.length);
-                if (n <= 0) continue;
+                // A negative value is a microphone error (e.g. the audio service restarted):
+                // report it instead of spinning forever without a result.
+                if (n < 0) throw new IllegalStateException("microphone read error " + n);
+                if (n == 0) continue;
                 byte[] bytes = new byte[n * 2];
                 double sum = 0;
                 for (int i = 0; i < n; i++) {

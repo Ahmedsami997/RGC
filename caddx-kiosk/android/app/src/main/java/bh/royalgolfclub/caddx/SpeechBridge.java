@@ -38,9 +38,10 @@ import java.util.Set;
  * Events go back to the page through window.CaddxBridge.dispatch(json).
  *
  *  JS -> native : startListening(lang), stopListening(), speak(id, text, lang),
- *                 stopSpeaking(), setBargeIn(on)
+ *                 stopSpeaking(), setBargeIn(on), info(), unmute(), kioskKey(), pageReady()
  *  native -> JS : stt-partial, stt-final, stt-speech, stt-error, stt-end,
- *                 tts-start, tts-word, tts-done, barge-in
+ *                 tts-start, tts-word, tts-done, tts-error, tts-available, tts-unavailable,
+ *                 barge-in, app-pause, app-resume
  */
 public class SpeechBridge {
 
@@ -81,9 +82,19 @@ public class SpeechBridge {
     private static final String SHERPA_TTS = "org.woheller69.ttsengine";
     private Thread bargeInThread;
 
-    public SpeechBridge(Context context, WebView webView) {
+    // If no voice engine starts, try again now and then (e.g. SherpaTTS was installed,
+    // or its voice finished downloading, after CaddX started).
+    private int ttsRetries = 0;
+    private final Runnable retryTts = this::retryTtsNow;
+    // Set once the app is closing: no voice engine may be started again after that.
+    private boolean released = false;
+
+    private final Runnable onPageReady;
+
+    public SpeechBridge(Context context, WebView webView, Runnable onPageReady) {
         this.context = context.getApplicationContext();
         this.webView = webView;
+        this.onPageReady = onPageReady;
         this.audio = (AudioManager) this.context.getSystemService(Context.AUDIO_SERVICE);
         this.nativeAudio = new NativeAudio(this.context, this::dispatch);
         this.vosk = new VoskStt(this.context, this::dispatch);
@@ -269,6 +280,7 @@ public class SpeechBridge {
     /* ============================ speaking ============================ */
 
     private void initTts() {
+        if (released) return;
         String engine = null;
         try { context.getPackageManager().getPackageInfo(SHERPA_TTS, 0); engine = SHERPA_TTS; } catch (Exception ignored) { }
         TextToSpeech.OnInitListener onInit = status -> {
@@ -279,17 +291,20 @@ public class SpeechBridge {
                 return;
             }
             try {
-                if (tts.getEngines() == null || tts.getEngines().isEmpty()) { main.post(this::failTts); return; }
+                if (tts.getEngines() == null || tts.getEngines().isEmpty()) { ttsReady = false; main.post(this::failTts); return; }
             } catch (Exception ignored) { }
             tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                 @Override public void onStart(String id) { dispatch("tts-start", "id", id); }
                 @Override public void onDone(String id) { dispatch("tts-done", "id", id); }
                 @Override @SuppressWarnings("deprecation") public void onError(String id) { dispatch("tts-done", "id", id); }
                 @Override public void onError(String id, int errorCode) { dispatch("tts-done", "id", id); }
-                @Override public void onStop(String id, boolean interrupted) { }
+                // Always close the sentence, so the page never waits for it (the page
+                // ignores a "done" for a sentence it already stopped).
+                @Override public void onStop(String id, boolean interrupted) { dispatch("tts-done", "id", id); }
                 @Override public void onRangeStart(String id, int start, int end, int frame) { dispatch("tts-word"); }
             });
             main.post(() -> {
+                main.removeCallbacks(retryTts);
                 if (ttsFailed) { ttsFailed = false; dispatch("tts-available"); } // engine came up late
                 for (String[] p : pendingSpeech) speakNow(p[0], p[1], p[2]);
                 pendingSpeech.clear();
@@ -300,10 +315,42 @@ public class SpeechBridge {
 
     /** No voice engine: tell the page, and finish anything waiting so nothing hangs. */
     private void failTts() {
-        ttsFailed = true;
-        dispatch("tts-unavailable");
+        if (released) return;
+        if (!ttsFailed) {
+            ttsFailed = true;
+            dispatch("tts-unavailable");
+        }
         for (String[] p : pendingSpeech) dispatch("tts-done", "id", p[0]);
         pendingSpeech.clear();
+        scheduleTtsRetry();
+    }
+
+    private void scheduleTtsRetry() {
+        main.removeCallbacks(retryTts);
+        if (!released && ttsRetries < 60) main.postDelayed(retryTts, 120_000); // every 2 minutes, for about 2 hours
+    }
+
+    private void retryTtsNow() {
+        if (ttsReady || released) return;
+        ttsRetries++;
+        Log.i(TAG, "Retrying text-to-speech (attempt " + ttsRetries + ")");
+        try { if (tts != null) tts.shutdown(); } catch (Exception ignored) { }
+        tts = null;
+        initTts();
+        main.postDelayed(() -> { if (!ttsReady) scheduleTtsRetry(); }, 20000);
+    }
+
+    /** Make sure the speaker can be heard: normal audio mode, media not muted or at 0. */
+    private void prepareSpeaker() {
+        if (audio == null) return;
+        try {
+            if (audio.getMode() != AudioManager.MODE_NORMAL) audio.setMode(AudioManager.MODE_NORMAL);
+            audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0);
+            int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            if (audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0) {
+                audio.setStreamVolume(AudioManager.STREAM_MUSIC, Math.max(1, (int) (max * 0.6)), 0);
+            }
+        } catch (Exception ignored) { }
     }
 
     @JavascriptInterface
@@ -321,6 +368,7 @@ public class SpeechBridge {
 
     private void speakNow(String id, String text, String lang) {
         if (tts == null) { dispatch("tts-done", "id", id); return; }
+        prepareSpeaker();
         Locale locale = Locale.forLanguageTag(lang);
         Voice voice = pickVoice(locale);
         if (voice != null) {
@@ -328,7 +376,17 @@ public class SpeechBridge {
         } else {
             int r = tts.setLanguage(locale);
             if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
-                tts.setLanguage(new Locale(locale.getLanguage()));
+                r = tts.setLanguage(new Locale(locale.getLanguage()));
+            }
+            boolean missing = r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED;
+            // No voice for this language (e.g. an Arabic answer but only an English voice
+            // installed): reading it with the wrong voice gives noise or silence, so tell
+            // the page instead. English is always tried, since it is the last resort.
+            if (missing && !"en".equals(locale.getLanguage())) {
+                Log.w(TAG, "No voice installed for " + lang);
+                dispatch("tts-error", "code", "lang-missing", "lang", lang);
+                dispatch("tts-done", "id", id);
+                return;
             }
         }
         Bundle params = new Bundle();
@@ -388,14 +446,48 @@ public class SpeechBridge {
         main.post(nativeAudio::stopRecording);
     }
 
-    /** Diagnostics for the page: media volume level (0 = silent). */
+    /** Diagnostics for the page: app version, voice and listening status, media volume (0 = silent). */
     @JavascriptInterface
     public String info() {
         int vol = -1, max = -1;
         try { vol = audio.getStreamVolume(AudioManager.STREAM_MUSIC); max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC); } catch (Exception ignored) { }
         boolean stt = false;
         try { stt = SpeechRecognizer.isRecognitionAvailable(context); } catch (Exception ignored) { }
-        return "{\"mediaVolume\":" + vol + ",\"mediaMax\":" + max + ",\"tts\":" + (ttsReady && !ttsFailed) + ",\"stt\":" + stt + "," + nativeAudio.info() + "}";
+        String ttsState = ttsFailed ? "failed" : ttsReady ? "ready" : "starting";
+        // Languages the installed voices can speak (only en/ar matter to CaddX).
+        boolean en = false, ar = false;
+        try {
+            TextToSpeech t = tts;
+            Set<Voice> voices = (t != null && ttsReady) ? t.getVoices() : null;
+            if (voices != null) {
+                for (Voice v : voices) {
+                    Set<String> f = v.getFeatures();
+                    if (f != null && f.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)) continue;
+                    String l = v.getLocale() == null ? "" : v.getLocale().getLanguage();
+                    if ("en".equals(l)) en = true;
+                    if ("ar".equals(l)) ar = true;
+                }
+            }
+        } catch (Exception ignored) { }
+        String ttsLangs = "[" + (en ? "\"en\"" : "") + (en && ar ? "," : "") + (ar ? "\"ar\"" : "") + "]";
+        // The system recogniser handles every language; offline Vosk only has the English model.
+        String sttLangs = stt ? "[\"en\",\"ar\"]" : (vosk.available() ? "[\"en\"]" : "[]");
+        return "{\"app\":" + JSONObject.quote(BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")")
+                + ",\"mediaVolume\":" + vol + ",\"mediaMax\":" + max
+                + ",\"tts\":" + (ttsReady && !ttsFailed) + ",\"ttsState\":\"" + ttsState + "\",\"ttsLangs\":" + ttsLangs
+                + ",\"stt\":" + stt + ",\"sttLangs\":" + sttLangs + "," + nativeAudio.info() + "}";
+    }
+
+    /** Key for the CaddX AI server (CADDX_KIOSK_KEY), built into the app; "" if not set. */
+    @JavascriptInterface
+    public String kioskKey() {
+        return BuildConfig.CADDX_KIOSK_KEY;
+    }
+
+    /** The CaddX page started (it is not an error or login page). */
+    @JavascriptInterface
+    public void pageReady() {
+        if (onPageReady != null) main.post(onPageReady);
     }
 
     /** Called by the page before it plays sound itself (e.g. the live avatar). */
@@ -453,7 +545,8 @@ public class SpeechBridge {
                 rec.startRecording();
                 while (bargeInRunning) {
                     int n = rec.read(buf, 0, buf.length);
-                    if (n <= 0) continue;
+                    if (n < 0) break; // microphone error: stop instead of spinning
+                    if (n == 0) continue;
                     double sum = 0;
                     for (int i = 0; i < n; i++) { double s = buf[i] / 32768.0; sum += s * s; }
                     double db = 20 * Math.log10(Math.sqrt(sum / n) + 1e-8);
@@ -497,8 +590,10 @@ public class SpeechBridge {
 
     /* ============================ lifecycle ============================ */
 
+    /** The app went to the background: stop the microphone and voice, and tell the page. */
     public void stopAll() {
         main.post(() -> {
+            dispatch("app-pause");
             setQuietNow();
             nativeAudio.release();
             stopBargeInBlocking();
@@ -510,8 +605,24 @@ public class SpeechBridge {
         });
     }
 
+    /** The app is back in front: the page restarts listening where it left off. */
+    public void onResume() {
+        main.post(() -> dispatch("app-resume"));
+    }
+
+    /** Vosk's recording thread crashed (caught in MainActivity): end the session cleanly. */
+    public void onVoskCrash() {
+        main.post(() -> {
+            if (!usingVosk) return;
+            listening = false;
+            vosk.onCrash();
+        });
+    }
+
     public void release() {
         main.post(() -> {
+            released = true;
+            main.removeCallbacks(retryTts);
             setQuietNow();
             nativeAudio.release();
             stopBargeInBlocking();
@@ -519,6 +630,7 @@ public class SpeechBridge {
             if (recognizer != null) { recognizer.destroy(); recognizer = null; }
             if (tts != null) { tts.shutdown(); tts = null; }
             ttsReady = false;
+            pendingSpeech.clear();
         });
     }
 }

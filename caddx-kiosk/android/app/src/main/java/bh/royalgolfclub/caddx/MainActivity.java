@@ -8,11 +8,13 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
+import android.graphics.Bitmap;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.InputType;
+import android.util.Log;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowInsets;
@@ -46,17 +48,28 @@ public class MainActivity extends Activity {
     private static final String PREFS = "caddx";
     private static final String KEY_URL = "url";
 
+    private static final String TAG = "CaddX";
+
     private final Handler main = new Handler(Looper.getMainLooper());
     private FrameLayout root;
     private WebView webView;
     private SpeechBridge speech;
-    private PermissionRequest pendingWebPermission;
+    private View secretCorner;
+    // Camera/microphone requests from the page waiting for the Android permission dialog.
+    private final List<PermissionRequest> pendingWebPermissions = new ArrayList<>();
+    private boolean permissionDialogOpen = false;
+    private boolean permissionsAsked = false; // the Android dialog was already shown once
+    private boolean pageStarted = false; // the CaddX page reported that it is running
+    // Shared with the (app-wide) Vosk crash guard, which is installed only once.
+    private static boolean voskGuardInstalled = false;
+    private static volatile SpeechBridge currentSpeech;
     private final long[] volumePresses = new long[5];
     private int volumeIndex = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        guardVoskThread();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
@@ -91,7 +104,8 @@ public class MainActivity extends Activity {
         webView.setLongClickable(false);
         webView.setOnLongClickListener(v -> true);
 
-        speech = new SpeechBridge(this, webView);
+        speech = new SpeechBridge(this, webView, this::onCaddxReady);
+        currentSpeech = speech;
         webView.addJavascriptInterface(speech, "CaddxNative");
 
         webView.setWebChromeClient(new WebChromeClient() {
@@ -134,8 +148,21 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                // A new load of the CaddX site (also the page's own nightly reload):
+                // it has to report that it started again.
+                if (isCaddxSite(url)) pageStarted = false;
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
-                if (url != null && url.startsWith("http")) main.removeCallbacks(loadTimeout);
+                // A finished load is not enough: an error page (e.g. "502", a security
+                // checkpoint) also "finishes". Wait for the CaddX page itself to report
+                // that it started (pageReady); if it doesn't, explain and retry.
+                if (isCaddxSite(url) && !pageStarted) {
+                    main.removeCallbacks(loadTimeout);
+                    main.postDelayed(loadTimeout, 20_000);
+                }
             }
 
             @Override
@@ -167,12 +194,59 @@ public class MainActivity extends Activity {
         addSecretCorner();
     }
 
+    private boolean isCaddxSite(String url) {
+        if (url == null) return false;
+        Uri u = Uri.parse(url);
+        Uri home = Uri.parse(getUrl());
+        return u.getHost() != null && u.getHost().equals(home.getHost());
+    }
+
+    /** Called (main thread) when the CaddX page reports that it is running. */
+    private void onCaddxReady() {
+        pageStarted = true;
+        main.removeCallbacks(loadTimeout);
+        main.removeCallbacks(retryLoad);
+    }
+
+    /**
+     * Vosk (offline listening) records on its own thread and throws if the microphone
+     * returns an error, which would close the whole app. Catch only that case, end
+     * the listening session, and let the page start listening again.
+     */
+    private static synchronized void guardVoskThread() {
+        // Installed once for the whole app (the screen can be re-created, e.g. after a
+        // crash); it always talks to the current screen's speech bridge.
+        if (voskGuardInstalled) return;
+        voskGuardInstalled = true;
+        final Handler mainHandler = new Handler(Looper.getMainLooper());
+        final Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
+            if (thread != Looper.getMainLooper().getThread() && fromVosk(error)) {
+                Log.w(TAG, "Offline listening thread failed; recovering", error);
+                mainHandler.post(() -> { SpeechBridge s = currentSpeech; if (s != null) s.onVoskCrash(); });
+                return;
+            }
+            if (previous != null) previous.uncaughtException(thread, error);
+        });
+    }
+
+    private static boolean fromVosk(Throwable error) {
+        for (Throwable e = error; e != null; e = e.getCause()) {
+            for (StackTraceElement el : e.getStackTrace()) {
+                if (el.getClassName().startsWith("org.vosk.")) return true;
+            }
+        }
+        return false;
+    }
+
     private final long[] cornerTaps = new long[5];
     private int cornerIndex = 0;
 
     /** Invisible square in the bottom-left corner: tap it 5 times quickly to open CaddX settings. */
     private void addSecretCorner() {
+        if (secretCorner != null) root.removeView(secretCorner); // the page was rebuilt after a crash
         View corner = new View(this);
+        secretCorner = corner;
         int size = (int) (56 * getResources().getDisplayMetrics().density);
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(size, size);
         lp.gravity = android.view.Gravity.BOTTOM | android.view.Gravity.START;
@@ -190,10 +264,30 @@ public class MainActivity extends Activity {
 
     private final Runnable retryLoad = this::loadCaddx;
 
-    /** If the site shows nothing for 25 seconds, explain instead of leaving a black screen. */
-    private final Runnable loadTimeout = () -> showHelp("CaddX is taking too long to open",
-            "The page at " + android.text.Html.escapeHtml(getUrl()) + " did not load.<br><br>"
-                    + "Check the internet connection and that this web address is correct.");
+    /** If CaddX hasn't started after a while, explain instead of leaving a black screen, and retry. */
+    private final Runnable loadTimeout = () -> {
+        if (pageStarted) return;
+        // Maybe CaddX is running but its "ready" message was missed (for example an
+        // older page version): ask the page itself before showing an error.
+        try {
+            webView.evaluateJavascript("!!(window.CaddxBridge && window.CaddxBridge.dispatch)", v -> {
+                if ("true".equals(v)) onCaddxReady();
+                else showLoadTrouble();
+            });
+        } catch (Exception e) {
+            showLoadTrouble();
+        }
+    };
+
+    private void showLoadTrouble() {
+        if (pageStarted) return;
+        showHelp("CaddX is taking too long to open",
+                "The page at " + android.text.Html.escapeHtml(getUrl()) + " did not start.<br><br>"
+                        + "Check the internet connection and that this web address is correct. "
+                        + "If the website shows an error or a security check, fix it in Vercel. Retrying automatically&hellip;");
+        main.removeCallbacks(retryLoad);
+        main.postDelayed(retryLoad, 30_000);
+    }
 
     /** A simple CaddX-styled page with Try again / Settings buttons. */
     private void showHelp(String title, String bodyHtml) {
@@ -222,6 +316,8 @@ public class MainActivity extends Activity {
             showSettings();
             return;
         }
+        pageStarted = false;
+        main.removeCallbacks(retryLoad);
         main.removeCallbacks(loadTimeout);
         main.postDelayed(loadTimeout, 25_000);
         webView.loadUrl(url);
@@ -229,43 +325,69 @@ public class MainActivity extends Activity {
 
     /* ---------------- permissions ---------------- */
 
+    /** Shows Android's permission dialog for what is missing. Only one dialog at a time. */
     private void requestNeededPermissions() {
+        if (permissionDialogOpen) return; // a second request while one is open is cancelled by Android
         List<String> need = new ArrayList<>();
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) need.add(Manifest.permission.CAMERA);
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) need.add(Manifest.permission.RECORD_AUDIO);
-        if (!need.isEmpty()) requestPermissions(need.toArray(new String[0]), REQ_PERMS);
+        if (need.isEmpty()) return;
+        permissionDialogOpen = true;
+        permissionsAsked = true;
+        requestPermissions(need.toArray(new String[0]), REQ_PERMS);
     }
 
     private void handleWebPermission(PermissionRequest request) {
-        List<String> grant = new ArrayList<>();
-        boolean missing = false;
-        for (String r : request.getResources()) {
-            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(r)) {
-                if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) grant.add(r);
-                else missing = true;
-            } else if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r)) {
-                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) grant.add(r);
-                else missing = true;
-            }
-        }
-        if (missing) {
-            pendingWebPermission = request;
+        // Ask Android at most once per app start (the dialog asked at start-up, or now
+        // if that one is still open). After that, answer straight away with what is
+        // allowed, so a refused camera never brings the dialog back again and again.
+        if (missingFor(request) && (permissionDialogOpen || !permissionsAsked)) {
+            pendingWebPermissions.add(request);
             requestNeededPermissions();
             return;
         }
-        if (grant.isEmpty()) request.deny();
-        else request.grant(grant.toArray(new String[0]));
+        answerWebPermission(request);
+    }
+
+    private boolean missingFor(PermissionRequest request) {
+        for (String r : request.getResources()) {
+            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(r)
+                    && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return true;
+            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r)
+                    && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return true;
+        }
+        return false;
+    }
+
+    /** Grants the page what Android allows and denies the rest. Never asks again (no loops). */
+    private void answerWebPermission(PermissionRequest request) {
+        List<String> grant = new ArrayList<>();
+        for (String r : request.getResources()) {
+            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(r)
+                    && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) grant.add(r);
+            else if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r)
+                    && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) grant.add(r);
+        }
+        try {
+            if (grant.isEmpty()) request.deny();
+            else request.grant(grant.toArray(new String[0]));
+        } catch (Exception e) {
+            Log.w(TAG, "web permission answer failed", e); // the page already gave up on it
+        }
     }
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode != REQ_PERMS) return;
-        if (pendingWebPermission != null) {
-            PermissionRequest r = pendingWebPermission;
-            pendingWebPermission = null;
-            handleWebPermission(r);
-        } else if (webView != null) {
+        permissionDialogOpen = false;
+        boolean anyGranted = false;
+        for (int g : grantResults) if (g == PackageManager.PERMISSION_GRANTED) anyGranted = true;
+        if (!pendingWebPermissions.isEmpty()) {
+            List<PermissionRequest> waiting = new ArrayList<>(pendingWebPermissions);
+            pendingWebPermissions.clear();
+            for (PermissionRequest r : waiting) answerWebPermission(r);
+        } else if (anyGranted && webView != null) {
             webView.reload(); // let the page start the camera now that it is allowed
         }
     }
@@ -362,8 +484,17 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        hideSystemBars();
+        // Listening and speaking were stopped in onPause: the page starts them again.
+        if (speech != null) speech.onResume();
+    }
+
+    @Override
     protected void onDestroy() {
         main.removeCallbacksAndMessages(null);
+        if (currentSpeech == speech) currentSpeech = null;
         if (speech != null) speech.release();
         if (webView != null) webView.destroy();
         super.onDestroy();

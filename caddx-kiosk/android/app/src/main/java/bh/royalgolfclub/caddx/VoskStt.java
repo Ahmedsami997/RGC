@@ -23,6 +23,9 @@ import org.vosk.android.StorageService;
 class VoskStt {
 
     private static final String TAG = "CaddX";
+    // How long one listening session lasts before it restarts. Longer = fewer gaps
+    // where a word can be missed; whatever was heard is kept when it runs out.
+    private static final int LISTEN_WINDOW_MS = 15000;
 
     private final Context context;
     private final NativeAudio.Dispatcher out;
@@ -87,12 +90,14 @@ class VoskStt {
             service = new SpeechService(recognizer, 16000.0f);
             service.startListening(new RecognitionListener() {
                 boolean spoke = false;
+                String lastPartial = "";
 
                 @Override public void onPartialResult(String hypothesis) {
                     if (my != session || sessionEnded) return;
                     String t = field(hypothesis, "partial");
                     if (!t.isEmpty()) {
                         if (!spoke) { spoke = true; out.send("stt-speech"); }
+                        lastPartial = t;
                         out.send("stt-partial", "text", t);
                     }
                 }
@@ -100,7 +105,7 @@ class VoskStt {
                 @Override public void onResult(String hypothesis) {
                     if (my != session || sessionEnded) return;
                     String t = field(hypothesis, "text");
-                    if (t.isEmpty()) return; // silence segment: keep listening
+                    if (t.isEmpty()) { lastPartial = ""; return; } // silence segment: keep listening
                     out.send("stt-final", "text", t);
                     end(my, true);
                 }
@@ -121,9 +126,17 @@ class VoskStt {
 
                 @Override public void onTimeout() {
                     if (my != session || sessionEnded) return;
-                    end(my, false);
+                    // The listening window ran out while someone was still talking (or a
+                    // "Hi CaddX" fell right at the end). Vosk gives no final text on a
+                    // timeout, so use what it heard so far instead of throwing it away.
+                    if (!lastPartial.isEmpty()) {
+                        out.send("stt-final", "text", lastPartial);
+                        end(my, true);
+                    } else {
+                        end(my, false);
+                    }
                 }
-            }, 10000);
+            }, LISTEN_WINDOW_MS);
         } catch (Exception e) {
             Log.w(TAG, "Vosk start failed", e);
             out.send("stt-error", "code", "audio-capture");
@@ -136,6 +149,18 @@ class VoskStt {
         sessionEnded = true;
         release();
         out.send("stt-end", "gotFinal", gotFinal);
+    }
+
+    /**
+     * Vosk's own recording thread died with an error (it throws on a microphone read
+     * error). MainActivity catches that so the app doesn't close; here the current
+     * session is ended so the page retries. Main thread.
+     */
+    void onCrash() {
+        if (sessionEnded) { release(); return; }
+        final int my = session;
+        out.send("stt-error", "code", "audio-capture");
+        end(my, false);
     }
 
     /** Stop listening without reporting (the page asked). Main thread. */

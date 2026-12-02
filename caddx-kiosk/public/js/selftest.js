@@ -53,8 +53,8 @@ export async function runSelfTest({ cfg, presence, speech, stopConversation }) {
       if (!ct.includes("json")) done(false, `server answered with a web page (HTTP ${r.status}) instead of data - a security/login page may be blocking it`);
       else {
         const j = await r.json();
-        cloud = Boolean(j.enabled);
-        done(cloud, cloud ? "connected, ElevenLabs voice is ON" : "connected, but ELEVENLABS_API_KEY is not set on the server");
+        cloud = cfg.cloudVoice !== false && Boolean(j.enabled);
+        done(true, cloud ? "connected · voice: ElevenLabs cloud voice" : "connected · voice: the screen's own offline voice");
       }
     } catch (e) { done(false, "cannot reach the server (" + (e.name === "AbortError" ? "timeout" : e.message) + ")"); }
   }
@@ -69,11 +69,20 @@ export async function runSelfTest({ cfg, presence, speech, stopConversation }) {
       // Offline voice: the screen's own text-to-speech engine (e.g. SherpaTTS).
       const result = await new Promise((resolve) => {
         let finished = false;
-        const fin = (r) => { if (!finished) { finished = true; resolve(r); } };
-        speech.on("tts-start", () => fin("played"));
-        speech.on("tts-unavailable", () => fin("no voice engine installed - install SherpaTTS (F-Droid) and download a voice in it"));
+        const onStart = () => fin("played");
+        const onNone = () => fin("no voice engine installed - install SherpaTTS (F-Droid) and download a voice in it");
+        const fin = (r) => {
+          if (finished) return;
+          finished = true;
+          speech.off("tts-start", onStart);
+          speech.off("tts-unavailable", onNone);
+          resolve(r);
+        };
+        speech.on("tts-start", onStart);
+        speech.on("tts-unavailable", onNone);
         setTimeout(() => fin(speech.ttsSupported ? "the voice engine did not start speaking (open SherpaTTS once and download a voice)" : "no voice engine installed - install SherpaTTS (F-Droid) and download a voice in it"), 12000);
-        speech.speak("This is CaddX. Sound test. Can you hear me?", "en");
+        if (!speech.ttsSupported) onNone();
+        else speech.speak("This is CaddX. Sound test. Can you hear me?", "en");
       });
       done(result === "played" ? true : false, (result === "played" ? "the screen's voice is speaking - if you heard nothing, turn the volume up" : result) + vol);
     } else if (!cloud) done(false, "skipped - no voice service" + vol);
@@ -149,7 +158,7 @@ export async function runSelfTest({ cfg, presence, speech, stopConversation }) {
       else if (peak - roomDb < 12) done(null, "the microphone hears you only a little above the room noise - speak closer/louder · " + levelInfo);
       else done(true, "hears sound · " + levelInfo);
       // transcription
-      const tDone = step("4. Understanding speech (ElevenLabs)");
+      const tDone = step(cloud ? "4. Understanding speech (ElevenLabs)" : "4. Understanding speech");
       if (!rec) tDone(false, "this screen can't record audio (MediaRecorder missing)");
       else if (!cloud && speech && speech.kind === "native") {
         // Offline recognition on the screen (Vosk inside the CaddX app v6+).
@@ -157,10 +166,20 @@ export async function runSelfTest({ cfg, presence, speech, stopConversation }) {
         heard.textContent = "Say “Hi CaddX” again now…";
         const text = await new Promise((resolve) => {
           let finished = false;
-          const fin = (r) => { if (!finished) { finished = true; resolve(r); } };
-          speech.on("stt-final", (t) => fin(t));
-          speech.on("stt-end", ({ gotFinal } = {}) => { if (!gotFinal) setTimeout(() => fin(""), 300); });
-          speech.on("stt-error", (c) => { if (c === "not-supported") fin(null); });
+          const onFinal = (t) => fin(t);
+          const onEnd = ({ gotFinal } = {}) => { if (!gotFinal) setTimeout(() => fin(""), 300); };
+          const onErr = (c) => { if (c === "not-supported") fin(null); };
+          const fin = (r) => {
+            if (finished) return;
+            finished = true;
+            speech.off("stt-final", onFinal);
+            speech.off("stt-end", onEnd);
+            speech.off("stt-error", onErr);
+            resolve(r);
+          };
+          speech.on("stt-final", onFinal);
+          speech.on("stt-end", onEnd);
+          speech.on("stt-error", onErr);
           setTimeout(() => fin(""), 14000);
           speech.listen("en");
         });
