@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { validateMessages, chatHandler, buildSystemPrompt } from "../lib/chat.js";
+import { validateMessages, chatHandler, buildSystemPrompt, clubTimeNote } from "../lib/chat.js";
 
 test("validateMessages trims, merges and enforces user-last", () => {
   const out = validateMessages([
@@ -15,12 +15,35 @@ test("validateMessages trims, merges and enforces user-last", () => {
   assert.throws(() => validateMessages([{ role: "user", content: "q" }, { role: "assistant", content: "a" }]), /last message/);
 });
 
-test("system prompt excludes staff notes and unfilled facts", () => {
+test("system prompt keeps the rules, excludes staff notes and unfilled facts", () => {
   const p = buildSystemPrompt();
   assert.ok(p.includes("CaddX"));
   assert.ok(p.includes("Colin Montgomerie"));
-  assert.ok(!p.includes("[FILL IN]"));
+  // The main grounding rule must reach the model (it was once filtered out by
+  // the [FILL IN] filter because the rule itself mentions "[FILL IN]").
+  assert.ok(p.includes("Never invent prices, opening hours, phone numbers"));
+  assert.ok(p.includes("use ONLY the facts in the CLUB KNOWLEDGE"));
+  const club = p.split("CLUB KNOWLEDGE (the only source")[1];
+  assert.ok(club && !club.includes("[FILL IN]"));
   assert.ok(!p.includes("HOW TO EDIT"));
+});
+
+test("club time note gives Bahrain day and time", () => {
+  // 2026-12-02 12:30 UTC = Wednesday 3:30 pm in Bahrain (UTC+3)
+  const note = clubTimeNote(new Date(Date.UTC(2026, 11, 2, 12, 30)));
+  assert.match(note, /Wednesday/);
+  assert.match(note, /2 December 2026/);
+  assert.match(note, /3:30\s?pm/i);
+});
+
+test("validateMessages caps history and message length", () => {
+  const many = [];
+  for (let i = 0; i < 60; i++) many.push({ role: i % 2 ? "assistant" : "user", content: "x".repeat(5000) });
+  many.push({ role: "user", content: "y".repeat(5000) });
+  const out = validateMessages(many);
+  assert.ok(out.length <= 16);
+  assert.equal(out[out.length - 1].content.length, 600);
+  assert.ok(out.filter((m) => m.role === "assistant").every((m) => m.content.length <= 1500));
 });
 
 test("chat handler streams SSE in mock mode", async () => {
@@ -73,7 +96,14 @@ test("avatar-token handler: 404 when not configured, proxies token when configur
   assert.equal(r.status, 404);
   server.close();
 
+  // A leftover key alone must NOT switch the paid service back on.
   process.env.LIVEAVATAR_API_KEY = "test-key";
+  server = http.createServer(avatarTokenHandler).listen(0);
+  r = await fetch(`http://127.0.0.1:${server.address().port}/`, { method: "POST", body: "{}" });
+  assert.equal(r.status, 404);
+  server.close();
+
+  process.env.CADDX_LIVE_AVATAR = "1";
   process.env.LIVEAVATAR_SANDBOX = "1";
   const realFetch = globalThis.fetch;
   let sent;
@@ -96,6 +126,7 @@ test("avatar-token handler: 404 when not configured, proxies token when configur
   globalThis.fetch = realFetch;
   delete process.env.LIVEAVATAR_API_KEY;
   delete process.env.LIVEAVATAR_SANDBOX;
+  delete process.env.CADDX_LIVE_AVATAR;
 });
 
 import { ttsHandler, sttHandler, voiceConfigHandler } from "../lib/voice.js";
@@ -107,7 +138,18 @@ test("ElevenLabs voice: disabled without key, proxies TTS and STT with key", asy
   assert.deepEqual(await r.json(), { enabled: false });
   server.close();
 
+  // A leftover key alone must NOT switch the paid service back on.
   process.env.ELEVENLABS_API_KEY = "el-key";
+  server = http.createServer(voiceConfigHandler).listen(0);
+  r = await fetch(`http://127.0.0.1:${server.address().port}/`);
+  assert.deepEqual(await r.json(), { enabled: false });
+  server.close();
+  server = http.createServer(ttsHandler).listen(0);
+  r = await fetch(`http://127.0.0.1:${server.address().port}/`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "hi", lang: "en" }) });
+  assert.equal(r.status, 404);
+  server.close();
+
+  process.env.CADDX_CLOUD_VOICE = "1";
   process.env.ELEVENLABS_VOICE_ID = "voice-1";
   const realFetch = globalThis.fetch;
   const calls = [];
@@ -146,4 +188,5 @@ test("ElevenLabs voice: disabled without key, proxies TTS and STT with key", asy
   globalThis.fetch = realFetch;
   delete process.env.ELEVENLABS_API_KEY;
   delete process.env.ELEVENLABS_VOICE_ID;
+  delete process.env.CADDX_CLOUD_VOICE;
 });

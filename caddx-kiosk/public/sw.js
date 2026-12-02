@@ -1,8 +1,8 @@
 // Minimal service worker: makes CaddX installable as an app and shows the
 // screen even if the network blips. Always tries the network first so updates
 // appear immediately. API calls are never cached.
-const CACHE = "caddx-v2";
-const SHELL = ["./", "index.html", "styles.css", "config.js", "js/app.js", "js/speech.js", "js/presence.js", "js/avatar.js", "assets/avatar.jpg", "assets/icon-192.png"];
+const CACHE = "caddx-v3"; // bump when the screen code changes a lot, so old copies are dropped
+const SHELL = ["./", "index.html", "styles.css", "config.js", "js/app.js", "js/speech.js", "js/presence.js", "js/avatar.js", "js/selftest.js", "js/liveavatar.js", "assets/avatar.jpg", "assets/icon-192.png"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

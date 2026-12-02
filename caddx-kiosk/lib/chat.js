@@ -9,16 +9,29 @@ import Anthropic from "@anthropic-ai/sdk";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 export const MODEL = process.env.CADDX_MODEL || "claude-haiku-5-5"; // fastest replies for live voice
-const EFFORT = process.env.CADDX_EFFORT || "low"; // low = fastest replies for live voice
-const MAX_TURNS = 40; // messages kept per conversation
-const MAX_CHARS = 2000; // per message
+const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+const EFFORT = EFFORTS.includes(process.env.CADDX_EFFORT) ? process.env.CADDX_EFFORT : "low"; // low = fastest replies for live voice
+if (process.env.CADDX_EFFORT && EFFORT !== process.env.CADDX_EFFORT) {
+  console.warn(`[caddx] CADDX_EFFORT="${process.env.CADDX_EFFORT}" is not valid (use ${EFFORTS.join("/")}); using "low".`);
+}
+// A spoken kiosk conversation is short. These limits keep each request small and
+// stop the public endpoint being used as a free general-purpose chatbot.
+const MAX_TURNS = 16; // messages kept per conversation
+const MAX_USER_CHARS = 600; // a spoken question
+const MAX_ASSISTANT_CHARS = 1500; // one of CaddX's short spoken answers
 
-function readKnowledge(file) {
+/**
+ * Reads a knowledge file. Lines starting with ">" are staff-only notes and are
+ * always dropped. For the club facts (dropUnfilled), lines that still contain
+ * the "[FILL IN]" placeholder are dropped too, so CaddX never reads them out.
+ * The placeholder filter must NOT run on system-prompt.md: its main rule
+ * ("never invent facts... if a detail is marked [FILL IN]...") mentions it.
+ */
+function readKnowledge(file, { dropUnfilled = false } = {}) {
   const raw = fs.readFileSync(path.join(root, "knowledge", file), "utf8");
-  // Drop staff-only instructions (lines starting with ">") and unfilled facts.
   return raw
     .split("\n")
-    .filter((l) => !l.trimStart().startsWith(">") && !l.includes("[FILL IN]"))
+    .filter((l) => !l.trimStart().startsWith(">") && !(dropUnfilled && l.includes("[FILL IN]")))
     .join("\n")
     .trim();
 }
@@ -29,8 +42,23 @@ export function buildSystemPrompt() {
   cachedSystem =
     readKnowledge("system-prompt.md") +
     "\n\nCLUB KNOWLEDGE (the only source for club-specific facts):\n" +
-    readKnowledge("club-info.md");
+    readKnowledge("club-info.md", { dropUnfilled: true });
   return cachedSystem;
+}
+
+/** Today's date and time at the club, so CaddX can answer "is it open now?". */
+export function clubTimeNote(now = new Date()) {
+  const fmt = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Bahrain",
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  });
+  return `Right now at the club in Bahrain it is ${fmt.format(now)}.`;
 }
 
 /** Returns a clean messages array or throws an Error with .status = 400. */
@@ -40,7 +68,7 @@ export function validateMessages(input) {
   const msgs = input.slice(-MAX_TURNS).map((m) => {
     if (!m || (m.role !== "user" && m.role !== "assistant")) throw bad("invalid role");
     if (typeof m.content !== "string") throw bad("content must be a string");
-    const content = m.content.trim().slice(0, MAX_CHARS);
+    const content = m.content.trim().slice(0, m.role === "user" ? MAX_USER_CHARS : MAX_ASSISTANT_CHARS);
     return { role: m.role, content };
   });
   // The API requires the first message to be from the user and roles to alternate.
@@ -56,20 +84,29 @@ export function validateMessages(input) {
   return merged;
 }
 
-// Very small per-IP rate limiter (protects the API key if the URL leaks).
+// Small per-IP rate limiter (protects the API key if the URL is misused).
+// It is per server instance, so it is a speed bump, not a wall: the real lock
+// is CADDX_KIOSK_KEY (see README "Lock the AI to the club's screens").
+const PER_MINUTE = 20;
+const PER_DAY = 1500; // several screens can share the club's one internet address
 const hits = new Map();
 function rateLimited(ip) {
   const now = Date.now();
-  const arr = (hits.get(ip) || []).filter((t) => now - t < 60_000);
-  arr.push(now);
-  hits.set(ip, arr);
+  const rec = hits.get(ip) || { minute: [], dayStart: now, day: 0 };
+  rec.minute = rec.minute.filter((t) => now - t < 60_000);
+  if (now - rec.dayStart > 86_400_000) Object.assign(rec, { dayStart: now, day: 0 });
+  rec.minute.push(now);
+  rec.day++;
+  hits.set(ip, rec);
   if (hits.size > 5000) hits.clear();
-  return arr.length > 30;
+  return rec.minute.length > PER_MINUTE || rec.day > PER_DAY;
 }
 
 let client = null;
 function getClient() {
-  if (!client) client = new Anthropic({ maxRetries: 2, timeout: 60_000 });
+  // Must finish well inside Vercel's 60 s function limit (vercel.json), so a
+  // slow request ends with a clean error event instead of being cut off.
+  if (!client) client = new Anthropic({ maxRetries: 1, timeout: 25_000 });
   return client;
 }
 
@@ -156,7 +193,11 @@ export async function chatHandler(req, res) {
       model: MODEL,
       max_tokens: 2048,
       output_config: { effort: EFFORT },
-      system: [{ type: "text", text: buildSystemPrompt(), cache_control: { type: "ephemeral" } }],
+      system: [
+        { type: "text", text: buildSystemPrompt(), cache_control: { type: "ephemeral" } },
+        // After the cached block, so the changing time doesn't break the cache.
+        { type: "text", text: clubTimeNote() },
+      ],
       messages,
     };
     // Server-side refusal fallback exists for the Opus / Fable / Sonnet 5.5 models (not Haiku).
@@ -175,6 +216,9 @@ export async function chatHandler(req, res) {
     const final = await stream.finalMessage();
     if (final.stop_reason === "refusal") {
       send(res, { type: "refusal" });
+    } else if (final.stop_reason === "max_tokens") {
+      console.warn("[caddx] answer was cut off at max_tokens");
+      send(res, { type: "cut" });
     }
     send(res, { type: "done" });
   } catch (err) {

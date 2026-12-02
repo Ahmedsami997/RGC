@@ -6,7 +6,6 @@
 
 import { createSpeech, isArabic, SpeechRouter, VoiceWake } from "./speech.js";
 import { LiveAvatarEngine } from "./liveavatar.js";
-import { CloudSpeech } from "./cloudvoice.js";
 import { runSelfTest } from "./selftest.js";
 import { Presence } from "./presence.js";
 import { Avatar } from "./avatar.js";
@@ -25,10 +24,13 @@ const TEXT = {
     micBlocked: "Microphone access is blocked. Please allow the microphone for this app.",
     noMic: "No microphone found. Please check the microphone connection — you can still tap a question or type.",
     micBusy: "The microphone is being used by another app on this screen. Close it (e.g. the meeting app) — retrying…",
-    noStt: "This screen can't recognise speech by itself. Add ELEVENLABS_API_KEY in Vercel (Settings → Environment Variables) and redeploy — meanwhile, tap the keyboard to type.",
+    noStt: "Voice input isn't working on this screen right now — tap a question or the keyboard to type. (Staff: open the chat icon for details, or install the latest CaddX app.)",
+    noArabicVoice: "Arabic voice input isn't available on this screen yet — please type your question or tap one below.",
     sttNetwork: "Voice recognition needs an internet connection. Retrying…",
     goodbye: "You're welcome! Enjoy your day at Royal Golf Club.",
     noTts: "This screen has no voice installed. Install the free “SherpaTTS” app (F-Droid), download a voice in it, and restart CaddX.",
+    noTtsLang: "No Arabic voice is installed on this screen: open SherpaTTS and download an Arabic voice. The answer is shown on screen.",
+    cutOff: "Sorry, I lost the connection. Please ask me again.",
     camBlocked: "Camera unavailable — tap the mic to start talking.",
   },
   ar: {
@@ -40,10 +42,13 @@ const TEXT = {
     micBlocked: "الوصول إلى الميكروفون محظور. يرجى السماح باستخدام الميكروفون.",
     noMic: "لم يتم العثور على ميكروفون. يرجى التحقق من التوصيل — يمكنك الضغط على سؤال أو الكتابة.",
     micBusy: "الميكروفون مستخدم من تطبيق آخر على الشاشة. أغلق ذلك التطبيق — جارٍ إعادة المحاولة…",
-    noStt: "هذه الشاشة لا تتعرف على الكلام بنفسها. أضف ELEVENLABS_API_KEY في Vercel ثم أعد النشر — وحتى ذلك الحين اضغط على لوحة المفاتيح للكتابة.",
+    noStt: "الإدخال الصوتي لا يعمل على هذه الشاشة حالياً — اضغط على سؤال أو على لوحة المفاتيح للكتابة.",
+    noArabicVoice: "الإدخال الصوتي باللغة العربية غير متاح على هذه الشاشة حالياً — يرجى كتابة سؤالك أو الضغط على أحد الأسئلة أدناه.",
     sttNetwork: "التعرف على الصوت يحتاج اتصالاً بالإنترنت. جارٍ إعادة المحاولة…",
     goodbye: "العفو! أتمنى لك يوماً ممتعاً في نادي الغولف الملكي.",
     noTts: "لا يوجد صوت مثبت في هذه الشاشة. ثبّت تطبيق «SherpaTTS» المجاني (F-Droid) وحمّل صوتاً فيه، ثم أعد تشغيل كادكس.",
+    noTtsLang: "لا يوجد صوت عربي مثبت على هذه الشاشة: افتح SherpaTTS وحمّل صوتاً عربياً. الإجابة معروضة على الشاشة.",
+    cutOff: "عذراً، انقطع الاتصال. من فضلك اسألني مرة أخرى.",
     camBlocked: "الكاميرا غير متاحة — اضغط على الميكروفون لبدء التحدث.",
   },
 };
@@ -72,6 +77,8 @@ let reply = null; // { turn, text, buffer, streamDone, spokenAny }
 let emptyListens = 0;
 let lastActivity = performance.now();
 let bootTime = Date.now();
+let selfTesting = false; // the sound & mic test is open: CaddX doesn't react to what it hears
+let arabicHintShown = false;
 const maxEmptyListens = isAndroid && !window.CaddxNative ? 3 : 15;
 
 const t = (k) => TEXT[lang][k];
@@ -84,14 +91,16 @@ document.documentElement.classList.toggle("lite", lite);
 
 /* ---------- wake word: "Hi CaddX" ---------- */
 const WAKE_NAME = /(?:\b(?:cadd?(?:x|ex|ix|ax|ies|ie|y|ic|eks|ecks|dy)|kadd?(?:x|ex|ix|ax|ie|y|eks)|cad ?x|cat ?x|katx|catics?|katie|kady|cadie|cat checks|cad ex|card ex)\b|كاد ?كس|كادكس|كاديكس|كادي)/i;
-const WAKE_HELLO = /^(?:hi|hey|hello|hallo|hiya|ok|okay|marhaba|مرحبا|مرحبًا|هلا|هاي|السلام عليكم|سلام)(?=$|[\s,.!?؟،])/i;
+// "ok"/"okay" are not greetings: offline recognisers often hear them in room noise.
+const WAKE_HELLO = /^(?:hi|hey|hello|hallo|hiya|marhaba|مرحبا|مرحبًا|هلا|هاي|السلام عليكم|سلام)(?=$|[\s,.!?؟،])/i;
 /** Returns null, or { rest } = the words said after the wake word ("hi caddx what time do you open" -> "what time do you open"). */
 function matchWake(text) {
   const clean = (text || "").trim();
   const m = clean.match(WAKE_NAME);
   if (m) {
     const rest = clean.slice(m.index + m[0].length).replace(/^[\s,.!?؟،-]+/, "").trim();
-    return { rest: rest.split(/\s+/).length >= 3 ? rest : "" };
+    // Keep a short question said straight after the name ("Hi CaddX, opening hours?").
+    return { rest: rest && rest.split(/\s+/).length >= 2 && !isNoise(rest) ? rest : "" };
   }
   // "Hello" alone also works when someone is standing in front of the camera.
   if (cfg.wake?.helloWhenSeen !== false && presence && presence.seenWithin(4000) && WAKE_HELLO.test(clean)) return { rest: "" };
@@ -99,13 +108,42 @@ function matchWake(text) {
 }
 const touch = () => { lastActivity = performance.now(); };
 
+/* ---------- is someone actually talking to CaddX? ---------- */
+// Speech is only accepted when someone is there: the camera sees a face, OR the
+// guest recently said "Hi CaddX", touched the screen, or asked a question by voice.
+// (Before, only a close-up face counted, so a guest standing a little further away
+// was greeted and then their question was silently ignored.)
+let engagedUntil = 0;
+function engage(ms) { engagedUntil = Math.max(engagedUntil, performance.now() + ms); }
+function someoneHere() {
+  if (performance.now() < engagedUntil) return true;
+  if (!presence || presence.mode !== "face") return true; // no face detection on this screen: can't tell, so trust the voice
+  return presence.seenWithin(6000);
+}
+
+/* ---------- background noise that offline recognisers turn into words ---------- */
+const FILLER = new Set(["the", "a", "an", "and", "huh", "uh", "um", "umm", "hmm", "mm", "mhm", "oh", "ah", "eh", "er", "it", "is", "in", "of", "to", "but", "so", "that", "this", "i", "you", "he", "she", "they", "we", "on", "at", "or", "if", "be", "was", "for"]);
+function isNoise(text) {
+  const t = (text || "").trim();
+  if (t.replace(/[^\p{L}\p{N}]/gu, "").length < 2) return true;
+  if (isArabic(t)) return false;
+  const words = t.toLowerCase().replace(/[^\p{L}\p{N}\s']/gu, " ").split(/\s+/).filter(Boolean);
+  return words.length > 0 && words.length <= 3 && words.every((w) => FILLER.has(w));
+}
+
 /* ------------------------------------------------------------------ */
 /* UI helpers                                                         */
 /* ------------------------------------------------------------------ */
 function setState(s) {
   state = s;
   if (s === "attract" || s === "standby") setTimeout(wakeListen, 400);
-  else { wakeOn = false; voiceWake.stop(); }
+  else {
+    // Leaving wake-word mode: close that microphone session too, so it can't keep
+    // recording through the greeting and hear CaddX's own voice.
+    if (wakeOn) speech.stopListening(true);
+    wakeOn = false;
+    voiceWake.stop();
+  }
   document.body.dataset.state = s;
   const icon = $("statusIcon");
   const label = { listening: t("listening"), thinking: t("thinking"), speaking: t("speaking"), standby: t("standby"), attract: t("welcome"), boot: "…" }[s] || "";
@@ -181,16 +219,20 @@ let cloudVoiceStatus = "not checked";
 function diagnostics() {
   let nat = {};
   try { nat = JSON.parse(window.CaddxNative?.info?.() || "{}"); } catch {}
+  const voice = nat.ttsState
+    ? { ready: "yes", starting: "starting…", failed: "NO VOICE ENGINE (install SherpaTTS + a voice)" }[nat.ttsState] || nat.ttsState
+    : baseSpeech.ttsSupported ? "yes" : "no";
   const parts = [
     "engine: " + speech.kind,
-    "cloud voice: " + cloudVoiceStatus,
-    "live: " + (live ? (live.ready ? "connected" : liveDisabled ? "off" : "idle") : "off"),
-    "listen: " + (baseSpeech.sttSupported ? "yes" : "no"),
-    "voice: " + (baseSpeech.ttsSupported ? "yes" : "no"),
+    "listen: " + (baseSpeech.sttSupported ? "yes" : "no") + (Array.isArray(nat.sttLangs) ? " (" + nat.sttLangs.join("+") + ")" : nat.stt === false ? " (offline, en)" : ""),
+    "voice: " + voice + (Array.isArray(nat.ttsLangs) ? " (" + (nat.ttsLangs.join("+") || "none") + ")" : ""),
     "camera: " + (presence ? presence.mode : "off"),
     "presenter: " + avatar.videoStatus(),
     "mode: " + (lite ? "lite" : "full"),
   ];
+  if (nat.app) parts.unshift("app: " + nat.app);
+  if (cfg.cloudVoice !== false) parts.push("cloud voice: " + cloudVoiceStatus);
+  if (live) parts.push("live: " + (live.ready ? "connected" : liveDisabled ? "off" : "idle"));
   if (nat.mediaVolume != null) parts.push(`volume: ${nat.mediaVolume}/${nat.mediaMax}`);
   if (muted) parts.push("CaddX muted");
   if (baseSpeech.kind === "cloud") parts.push("mic level: " + (baseSpeech.lastDb != null ? baseSpeech.lastDb.toFixed(0) + " dB" : "-") + (baseSpeech.micFlat ? " (flat - timed listening)" : ""));
@@ -256,7 +298,7 @@ let wakeOn = false;
 let wakeBlocked = false; // mic denied / missing: stop trying
 const voiceWake = new VoiceWake(cfg);
 function wakeListen() {
-  if (!cfg.wake || cfg.wake.enabled === false || wakeBlocked) return;
+  if (!cfg.wake || cfg.wake.enabled === false || wakeBlocked || selfTesting) return;
   if (!(state === "attract" || state === "standby")) return;
   if (speech.active !== baseSpeech || !started) return;
   // Listen for the actual words ("Hi CaddX") - with the cloud voice too, so the wake word
@@ -282,6 +324,7 @@ function onWake(rest) {
   voiceWake.stop();
   speech.stopListening(true);
   touch();
+  engage(90000); // the guest just called CaddX by name: listen to them even if the camera can't see them
   if (!active) startSession({ greet: !rest, first: rest });
   else if (rest) ask(rest);
   else listen();
@@ -325,6 +368,7 @@ function connectLive() {
 }
 
 async function startSession({ greet = true, first = "" } = {}) {
+  if (selfTesting) return;
   touch();
   warmUp();
   wakeOn = false;
@@ -348,6 +392,8 @@ async function startSession({ greet = true, first = "" } = {}) {
 function endSession() {
   turn++;
   endAfterSpeaking = false;
+  engagedUntil = 0;
+  arabicHintShown = false;
   active = false;
   if (live) { useBase(); live.stop(); } // stop the paid avatar session right away
   abortCtrl?.abort();
@@ -368,6 +414,7 @@ function endSession() {
 /** Stop whatever CaddX is doing (speaking / thinking). Keeps what was said in history. */
 function interrupt() {
   turn++;
+  endAfterSpeaking = false; // the guest carried on after "thank you": keep the conversation going
   abortCtrl?.abort();
   abortCtrl = null;
   speech.stopBargeIn();
@@ -395,6 +442,15 @@ function listen() {
     }
     setState("standby");
     banner(t("noStt"), 0);
+    return;
+  }
+  if (!speech.canListen(lang)) {
+    // e.g. Arabic chosen, but the screen's offline recogniser only knows English:
+    // listening would turn Arabic speech into English nonsense. Offer typing instead.
+    setState("standby");
+    if (!arabicHintShown) { arabicHintShown = true; banner(t("noArabicVoice"), 12000); }
+    $("typeBar").hidden = false;
+    $("btnKeyboard").classList.add("on");
     return;
   }
   speech.stopBargeIn();
@@ -442,14 +498,24 @@ async function ask(text) {
   setCaption(text, "user");
 
   abortCtrl = new AbortController();
+  const ctrl = abortCtrl;
   let gotText = false;
+  // If the connection goes quiet (Wi-Fi drop, server stuck), give up instead of
+  // staying on "Thinking…" or half-way through "Speaking" until someone taps.
+  let stalled = false;
+  let stallTimer = null;
+  const keepAlive = (ms) => {
+    clearTimeout(stallTimer);
+    stallTimer = setTimeout(() => { stalled = true; ctrl.abort(); }, ms);
+  };
+  keepAlive(cfg.chatTimeoutMs ?? 30000); // first words must arrive within this time
   try {
     const apiUrl = cfg.apiBase ? cfg.apiBase.replace(/\/+$/, "") + "/api/chat" : "api/chat";
     const res = await fetch(apiUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(cfg.kioskKey ? { "X-Caddx-Key": cfg.kioskKey } : {}) },
       body: JSON.stringify({ messages: history }),
-      signal: abortCtrl.signal,
+      signal: ctrl.signal,
     });
     if (!res.ok || !res.body) throw new Error("HTTP " + res.status);
     const reader = res.body.getReader();
@@ -457,10 +523,12 @@ async function ask(text) {
     let buf = "";
     let failed = false;
     let refused = false;
+    let finished = false; // the server said "done": the answer is complete
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
       if (my !== turn) { reader.cancel().catch(() => {}); return; }
+      keepAlive(cfg.chatStallMs ?? 20000);
       buf += dec.decode(value, { stream: true });
       let idx;
       while ((idx = buf.indexOf("\n\n")) >= 0) {
@@ -473,9 +541,11 @@ async function ask(text) {
           if (ev.type === "text") { gotText = true; onReplyText(my, ev.text); }
           else if (ev.type === "error") failed = true;
           else if (ev.type === "refusal") refused = true;
+          else if (ev.type === "done") finished = true;
         }
       }
     }
+    clearTimeout(stallTimer);
     if (my !== turn) return;
     if (!gotText) {
       // nothing usable came back
@@ -485,16 +555,27 @@ async function ask(text) {
       if (failed) console.warn("[caddx] server reported an error");
       return;
     }
+    if (failed || !finished) {
+      // Part of the answer came, then the connection or the server failed:
+      // say so, instead of presenting half an answer as complete.
+      console.warn("[caddx] answer was cut off", { failed, finished });
+      lastIssue = "answer cut off (connection)";
+      onReplyText(my, " " + t("cutOff"));
+    }
     onReplyDone(my);
   } catch (err) {
+    clearTimeout(stallTimer);
     if (my !== turn) return; // interrupted on purpose
-    console.warn("[caddx] chat failed:", err);
+    console.warn("[caddx] chat failed:", stalled ? "no answer in time" : err);
+    if (stalled) lastIssue = "answer timed out (connection)";
     if (/HTTP 403/.test(err.message)) reportVoiceProblem("answering", "blocked by the Vercel Security Checkpoint (turn off Attack Challenge Mode / Bot Protection in Vercel → Firewall)");
-    if (gotText) { onReplyDone(my); return; }
+    if (/HTTP 401/.test(err.message)) lastIssue = "server refused this screen (kiosk key does not match CADDX_KIOSK_KEY)";
+    if (gotText) { lastIssue = "answer cut off (connection)"; onReplyText(my, " " + t("cutOff")); onReplyDone(my); return; }
     history.pop();
     renderTranscript();
     speakLocal(t("netError"));
   } finally {
+    clearTimeout(stallTimer);
     if (my === turn) abortCtrl = null;
   }
 }
@@ -568,7 +649,14 @@ function afterReply() {
   if (!active) return;
   if (live?.ready && speech.active !== live) activateLive();
   emptyListens = 0;
-  listen();
+  // Short pause before the microphone opens again, so the end of CaddX's own voice
+  // (speaker delay, room echo) isn't picked up as the guest's next question.
+  const my = turn;
+  const gap = cfg.voice?.afterSpeakMs ?? (speech.kind === "native" ? 700 : 300);
+  setTimeout(() => {
+    if (!active || my !== turn || state === "listening") return;
+    listen();
+  }, gap);
 }
 
 /* ------------------------------------------------------------------ */
@@ -612,6 +700,34 @@ speech.on("tts-unavailable", () => {
   }
 });
 
+speech.on("tts-available", () => {
+  // The voice engine came up later (installed, or finished loading): speak again.
+  if (noTtsShown) { $("banner").hidden = true; noTtsShown = false; }
+  if (lastIssue === "screen has no text-to-speech") lastIssue = "";
+});
+speech.on("tts-stuck", () => { lastIssue = "voice engine stopped responding (skipped the rest of the answer)"; });
+const langMissingShown = new Set();
+speech.on("tts-lang-missing", (tag) => {
+  lastIssue = "no voice installed for " + (tag || "this language");
+  const key = String(tag || "").slice(0, 2);
+  if (!langMissingShown.has(key)) { langMissingShown.add(key); if (key === "ar") banner(t("noTtsLang"), 15000); }
+});
+
+// The Android app went to the background (screen standby, another app opened on
+// top) and its listening and speaking were stopped. When it comes back, pick up
+// where CaddX was, instead of staying deaf until someone restarts the app.
+speech.on("paused", () => { wakeOn = false; });
+speech.on("resumed", () => {
+  console.info("[caddx] app resumed in state", state);
+  if (!started || selfTesting) return;
+  if (!active) {
+    if (state === "attract" || state === "standby") { wakeOn = false; wakeBlocked = false; wakeListen(); }
+    return;
+  }
+  if (state === "speaking") { if (reply?.streamDone) afterReply(); else { interrupt(); listen(); } return; }
+  if (state === "listening") listen();
+});
+
 speech.on("tts-start", () => {
   if (state !== "speaking" && reply) setState("speaking");
   // Allow the guest to interrupt by talking (like a phone call).
@@ -634,16 +750,21 @@ speech.on("barge-in", () => {
   listen();
 });
 
-speech.on("stt-speech", touch);
+// Background noise must not count as "the guest is still talking", or an abandoned
+// conversation in a busy lobby never ends and the next guest inherits it.
+speech.on("stt-speech", () => { if (someoneHere()) touch(); });
 speech.on("stt-partial", (text) => {
+  if (selfTesting) return;
   if (state === "attract" || state === "standby") {
     // Wait for the full sentence ("Hi CaddX, what time do you open?") - handled in stt-final.
     return;
   }
+  if (isNoise(text) || !someoneHere()) return;
   touch();
   if (state === "listening") setCaption(text, "user");
 });
 speech.on("stt-final", (text) => {
+  if (selfTesting) return;
   if (state === "attract" || state === "standby") {
     if (performance.now() < wakeCooldownUntil) return; // just said goodbye
     const w = matchWake(text);
@@ -652,16 +773,17 @@ speech.on("stt-final", (text) => {
   }
   if (state !== "listening") return;
   const relisten = () => setTimeout(() => { if (state === "listening") speech.listen(lang); }, 200);
-  if (text.replace(/[^\p{L}\p{N}]/gu, "").length < 2) { relisten(); return; } // noise
-  // Only accept speech while someone is actually in front of the screen (camera sees a face).
-  const tappedRecently = performance.now() - lastTapAt < 20000; // someone touched the screen = someone is there
-  if (cfg.voice?.requireFace !== false && presence && presence.mode === "face" && !presence.seenWithin(6000) && !tappedRecently) {
+  if (isNoise(text)) { lastIssue = "ignored noise: “" + text.slice(0, 20) + "”"; relisten(); return; }
+  // Only accept speech while someone is actually there (face seen, or they just
+  // said "Hi CaddX", touched the screen or asked something).
+  if (cfg.voice?.requireFace !== false && !someoneHere()) {
     console.info("[caddx] ignored speech with nobody in front of the screen:", text);
     lastIssue = "ignored speech (no one in front)";
     relisten();
     return;
   }
   touch();
+  engage(45000); // a real question: keep listening to this guest for their follow-up
   emptyListens = 0;
   ask(text);
 });
@@ -702,10 +824,18 @@ speech.on("stt-error", (code) => {
     setTimeout(() => { wakeBlocked = false; if (state === "attract" || state === "standby") wakeListen(); }, 20000);
   }
   wakeOn = false;
+  // Nobody is in a conversation (wake-word listening failed): show the problem but
+  // stay on the welcome screen; wake listening retries by itself (above).
+  if (!active && fatal) {
+    lastIssue = code === "audio-capture" ? "no microphone / microphone error" : "microphone blocked";
+    banner(t(code === "audio-capture" ? "noMic" : "micBlocked"), 10000);
+    return;
+  }
   if (code === "not-allowed" || code === "service-not-allowed") { banner(t("micBlocked"), 0); standby(); return; }
   if (code === "audio-capture" || code === "mic-busy") {
     lastIssue = code === "mic-busy" ? "microphone busy (another app)" : "no microphone";
     banner(t(code === "mic-busy" ? "micBusy" : "noMic"), 10000);
+    if (!active) return;
     standby();
     // Try the microphone again in a few seconds instead of waiting for a tap.
     clearTimeout(micRetry);
@@ -763,17 +893,25 @@ $("typeBar").addEventListener("submit", (e) => {
 });
 $("btnChat").addEventListener("click", () => { renderTranscript(); $("drawer").hidden = false; });
 $("btnCloseDrawer").addEventListener("click", () => ($("drawer").hidden = true));
+function startSelfTest() {
+  // While the test runs, CaddX ignores what it hears (the test asks you to say
+  // "Hi CaddX", which used to start a conversation in the middle of the test).
+  // Closing the test reloads the page, which clears this.
+  runSelfTest({
+    cfg, presence, speech,
+    stopConversation: () => { if (active) endSession(); selfTesting = true; speech.stopListening(true); wakeOn = false; },
+  });
+}
 $("btnSelfTest").addEventListener("click", () => {
   $("drawer").hidden = true;
-  runSelfTest({ cfg, presence, speech, stopConversation: () => { if (active) endSession(); speech.stopListening(true); wakeOn = false; } });
+  startSelfTest();
 });
 document.querySelectorAll(".lang").forEach((b) => b.addEventListener("click", () => { touch(); setLang(b.dataset.lang); }));
 
 // Kiosk hardening: no context menu, no pinch zoom, no accidental selection.
 document.addEventListener("contextmenu", (e) => e.preventDefault());
 document.addEventListener("gesturestart", (e) => e.preventDefault());
-let lastTapAt = 0;
-document.addEventListener("pointerdown", () => { touch(); lastTapAt = performance.now(); }, { passive: true });
+document.addEventListener("pointerdown", () => { touch(); engage(30000); }, { passive: true }); // someone touched the screen = someone is there
 
 /* ------------------------------------------------------------------ */
 /* Boot                                                               */
@@ -833,9 +971,7 @@ async function begin() {
   setCaption(cfg.attractText?.[lang] || "", "hint");
   avatar.materialize();
   warmUp();
-  if (new URLSearchParams(location.search).get("selftest") === "1") {
-    setTimeout(() => runSelfTest({ cfg, presence, speech, stopConversation: () => { speech.stopListening(true); wakeOn = false; } }), 1500);
-  }
+  if (new URLSearchParams(location.search).get("selftest") === "1") setTimeout(startSelfTest, 1500);
 }
 
 // While nobody is talking to CaddX, now and then he does a short silent "talking" moment
@@ -889,6 +1025,8 @@ async function checkCloudVoice() {
     if (blocked) reportVoiceProblem("connecting", "blocked by the Vercel Security Checkpoint (turn off Attack Challenge Mode / Bot Protection in Vercel → Firewall)");
     if (info.enabled) {
       if (baseSpeech.kind !== "cloud") {
+        // Loaded only when the cloud voice is really used (it is off by default).
+        const { CloudSpeech } = await import("./cloudvoice.js");
         const cloud = new CloudSpeech(cfg);
         cloud.on("tts-error", (code) => reportVoiceProblem("speaking", code));
         const wasListening = wakeOn;
@@ -923,9 +1061,18 @@ function reportVoiceProblem(what, code) {
 }
 
 (async function boot() {
+  // First thing: tell the Android app the page really started (not an error page),
+  // so its "black screen" watchdog knows CaddX is running.
+  try { window.CaddxNative?.pageReady?.(); } catch {}
+  // Inside the CaddX Android app, the app can hold the key that unlocks the AI
+  // server (CADDX_KIOSK_KEY), so it never has to be written in this public page.
+  if (!cfg.kioskKey) { try { cfg.kioskKey = window.CaddxNative?.kioskKey?.() || ""; } catch {} }
   setLang(lang, { restartListening: false });
   setState("boot");
   keepAwake();
+  // A missing voice engine reported before this page loaded (e.g. after a reload)
+  // must still show its warning.
+  baseSpeech.syncStatus?.();
   avatar.init().catch(() => {});
   avatar.materialize();
   if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});

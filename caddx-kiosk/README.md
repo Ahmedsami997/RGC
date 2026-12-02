@@ -56,8 +56,10 @@ Android needs CaddX hosted on an **https** address, because Android only allows 
 
 ### Option A: CaddX Android app (best)
 
-The APK is built automatically by GitHub Actions on every change. In GitHub, open **Actions → CaddX kiosk → latest run → Artifacts → CaddX-android-apk**.
+The APK is built automatically by GitHub Actions on every change. In GitHub, open **Actions → CaddX kiosk → latest run → Artifacts → CaddX-android-apk-&lt;build number&gt;**.
 To bake your web address into the app, use **Run workflow** and enter your `https://...` address.
+Each build has its own version (1.7.&lt;build number&gt;), shown in the diagnostics line of the chat drawer, so you can see which version each screen runs.
+With the club signing key set up (section 5b), a new APK installs over the old one as an update. Without it, uninstall the old CaddX app first.
 
 1. Install the APK on the screen. You may need to allow "Install unknown apps".
 2. Open **CaddX** and allow **Camera** and **Microphone**.
@@ -86,24 +88,65 @@ With Chrome, guests must touch the screen once after each restart before CaddX c
 3. Under **Environment Variables**, add `ANTHROPIC_API_KEY`.
 4. Deploy. Your address is `https://<your-project>.vercel.app/`.
 
-Optional: set `CADDX_KIOSK_KEY` on Vercel and the same value as `kioskKey` in `public/config.js`.
-This stops casual use of your address, but the key is still visible in the page source.
+Vercel publishes every change to `main` straight away, and the screens pick up the new page by themselves.
+The Android app is installed by hand. When a change touches both, publish the web page first, then install the new APK. (Old and new versions work together, so the order is not critical.)
+
+### Lock the AI to the club's screens (recommended)
+
+Anyone who finds the web address could otherwise chat with CaddX on the club's Claude credit. A kiosk key stops that. Do it in this order:
+
+1. In GitHub → **Settings → Secrets and variables → Actions**, add a secret `CADDX_KIOSK_KEY` with a long random value.
+2. Let GitHub build a new APK (any change, or **Run workflow**) and install it on every screen. The key is built into the app, so it never appears in the web page.
+3. Then add the same `CADDX_KIOSK_KEY` in Vercel → Settings → Environment Variables and redeploy.
+   If you do this step first, screens still running the old app stop getting answers until they are updated.
+
+Windows screens (browser, no app): put the same value as `kioskKey` in `public/config.js`. There it is visible in the page source.
+
+The key keeps casual visitors out. It is not a strong secret: someone who takes the APK apart can find it.
+The server also limits how many questions one internet address can ask: 20 per minute and 1,500 per day.
+
+### 5b. Same signing key on every build (recommended)
+
+Android only installs a new APK over the old one if both are signed with the same key. Without the club's own key, every GitHub build gets a new throw-away key, so each update means uninstalling CaddX first (and allowing the camera and microphone again).
+
+One-time setup (needs Java's `keytool`, which comes with Android Studio or any JDK):
+
+```
+keytool -genkeypair -v -keystore caddx.keystore -alias caddx -keyalg RSA -keysize 2048 -validity 10000
+```
+
+Then turn the file into text. On Windows, in PowerShell: `[Convert]::ToBase64String([IO.File]::ReadAllBytes("caddx.keystore")) | Set-Clipboard`. On Mac or Linux: `base64 -w0 caddx.keystore`.
+
+Add these GitHub secrets (Settings → Secrets and variables → Actions):
+
+| Secret | Value |
+|---|---|
+| `CADDX_KEYSTORE_B64` | the text from the step above |
+| `CADDX_KEYSTORE_PASSWORD` | the keystore password you chose |
+| `CADDX_KEY_ALIAS` | `caddx` (the `-alias` above) |
+| `CADDX_KEY_PASSWORD` | the key password; leave it out if it is the same as the keystore password |
+
+Keep `caddx.keystore` and its passwords somewhere safe, such as the club's password manager. If they are lost, every screen needs one more uninstall.
+The first APK signed with the club key still needs one last uninstall of the old app. After that, every build installs as an update.
+The build log warns when the key is missing or incomplete.
 
 ---
 
 ## 6. Free offline voice on Android screens (recommended for Dahua / Huawei IdeaHub)
 
-Screens without Google services can't recognise speech or speak by themselves. **CaddX app v6** handles both for free and offline:
+Screens without Google services can't recognise speech or speak by themselves. The **CaddX app** handles both for free and offline:
 
 - **Listening:** offline speech recognition (Vosk) is built into the app, using an English model of about 40 MB. It's used automatically when the screen has no speech service.
 - **Speaking:** install the free voice app **SherpaTTS** once per screen:
   1. Open **https://f-droid.org/en/packages/org.woheller69.ttsengine/** on the screen and tap **Download APK**. Install it, allowing "unknown apps" if asked.
   2. Open **SherpaTTS** and download a voice: an English male voice (for example *en_US ryan* or *en_GB alan*), and an Arabic voice (*ar_JO kareem*) if you want Arabic.
   3. Optional: in **Android Settings → Text-to-speech output**, choose **SherpaTTS** as the preferred engine. CaddX uses it automatically anyway.
-  4. Close CaddX and open it again.
+  4. CaddX notices the new voice by itself within about 2 minutes. To use it straight away, close CaddX and open it again.
 
-The ElevenLabs cloud voice is switched off (`cloudVoice: false` in `public/config.js`).
-Offline listening currently understands **English**. Arabic questions can still be typed.
+The ElevenLabs cloud voice is switched off (`cloudVoice: false` in `public/config.js`, and the server only uses it when `CADDX_CLOUD_VOICE=1`).
+
+**Arabic:** offline listening understands **English only**. When a guest taps العربية, CaddX says so and opens the keyboard, so the guest can type in Arabic. CaddX answers in Arabic, spoken aloud if an Arabic SherpaTTS voice is installed.
+Spoken Arabic questions need either a larger offline Arabic model in the app or a paid cloud service. That is a decision for the club.
 
 ## 6b. ElevenLabs cloud voice (for screens without built-in speech)
 
@@ -111,7 +154,8 @@ Some Android panels, such as the Dahua 86", have no Google services. They can't 
 With an ElevenLabs key, CaddX hears and speaks through ElevenLabs instead, in natural English and Arabic. The language is detected automatically.
 
 1. Create an account at **https://elevenlabs.io** and create an **API key**.
-2. In Vercel (or `.env` on Windows), add `ELEVENLABS_API_KEY`, then redeploy.
+2. In Vercel (or `.env` on Windows), add `ELEVENLABS_API_KEY` **and** `CADDX_CLOUD_VOICE=1`, then redeploy. Also set `cloudVoice: true` in `public/config.js`.
+   The key alone does nothing, so a key left in Vercel by mistake can't run up a bill.
 3. Optional: choose a voice in ElevenLabs and add its ID as `ELEVENLABS_VOICE_ID`, plus `ELEVENLABS_VOICE_ID_AR` for Arabic. Without these, the first male voice on your account is used.
 
 How a conversation works:
@@ -120,7 +164,7 @@ How a conversation works:
 - The guest can interrupt by talking.
 - The presenter is the animated hologram photo. LiveAvatar is off (`liveAvatar.enabled` in `public/config.js`).
 
-## 6. Real lip-sync avatar with HeyGen LiveAvatar (optional)
+## 6c. Real lip-sync avatar with HeyGen LiveAvatar (optional)
 
 With LiveAvatar, the presenter is a live video whose **mouth moves exactly with every word**.
 Claude still writes every answer. HeyGen only gives the presenter a face and a voice and hears the guest.
@@ -133,11 +177,14 @@ HeyGen's own AI is switched off (CaddX starts sessions in "restricted mode", wit
 4. Add these settings to `.env` (Windows) or to Vercel → Settings → Environment Variables, then restart or redeploy:
 
    ```
+   CADDX_LIVE_AVATAR=1
    LIVEAVATAR_API_KEY=...
    LIVEAVATAR_AVATAR_ID=...
    LIVEAVATAR_VOICE_ID_EN=...      (optional)
    LIVEAVATAR_VOICE_ID_AR=...      (optional)
    ```
+
+   Also set `liveAvatar.enabled: true` in `public/config.js`. Without `CADDX_LIVE_AVATAR=1`, the server ignores the key, so a leftover key costs nothing.
 
 How it works on the screen:
 - When a guest walks up, CaddX shows "Connecting…" and the live presenter rises up from the platform within a few seconds.
@@ -165,10 +212,13 @@ These are not lip-synced.
 | `ANTHROPIC_API_KEY` | (required) | Your Claude API key |
 | `CADDX_MODEL` | `claude-haiku-5-5` | Claude model. Haiku is the fastest for live voice. `claude-sonnet-5-5` or `claude-opus-5-5` are smarter but reply more slowly. |
 | `CADDX_EFFORT` | `low` | `low` gives the fastest spoken replies. `medium` or `high` think longer. |
-| `CADDX_KIOSK_KEY` | (empty) | Optional shared key between the screen and the server |
+| `CADDX_KIOSK_KEY` | (empty) | Key the screens must send; see "Lock the AI to the club's screens" |
 | `CADDX_MOCK` | (empty) | `1` turns on demo mode with no AI calls, for testing the screen |
 | `PORT` | `8787` | Local server port |
-| `LIVEAVATAR_API_KEY` | (empty) | HeyGen LiveAvatar API key. Setting it turns on the lip-synced live avatar. |
+| `CADDX_CLOUD_VOICE` | (empty) | `1` allows the paid ElevenLabs voice (also needs `ELEVENLABS_API_KEY`) |
+| `ELEVENLABS_API_KEY` | (empty) | ElevenLabs key, used only with `CADDX_CLOUD_VOICE=1` |
+| `CADDX_LIVE_AVATAR` | (empty) | `1` allows the paid HeyGen live avatar (also needs `LIVEAVATAR_API_KEY`) |
+| `LIVEAVATAR_API_KEY` | (empty) | HeyGen LiveAvatar API key, used only with `CADDX_LIVE_AVATAR=1` |
 | `LIVEAVATAR_AVATAR_ID` | (empty) | Your LiveAvatar avatar ID |
 | `LIVEAVATAR_VOICE_ID_EN` / `_AR` | (empty) | Voices for English / Arabic (optional) |
 | `LIVEAVATAR_SANDBOX` | (empty) | `1` = free test mode with the demo avatar, about 1-minute sessions |
@@ -182,8 +232,11 @@ These are not lip-synced.
 | CaddX doesn't greet people | Check that the camera preview (top right of the avatar) shows the guest. Its ring turns green when a face is seen. Guests need to be within about 2 m. |
 | CaddX interrupts itself | Lower the speaker volume a little, or raise `voice.bargeInDb` in `public/config.js` (for example to 18). |
 | CaddX doesn't stop when interrupted | Lower `voice.bargeInDb` (for example to 10). Tapping the mic always interrupts. |
-| No Arabic voice | Windows: use Edge. Android: install Arabic in Google's speech services (Settings → System → Languages → Text-to-speech). |
-| "trouble connecting" | Check the internet connection and the API key in `.env` (or on Vercel). Open `http://localhost:8787/api/health` to check the server. |
+| No Arabic voice | Windows: use Edge. Android kiosk app: download the Arabic voice (*ar_JO kareem*) in SherpaTTS. Other Android screens: install Arabic in Google's speech services (Settings → System → Languages → Text-to-speech). |
+| "This screen has no voice installed" | Install SherpaTTS and a voice (section 6). CaddX keeps checking every 2 minutes, so no restart is needed. |
+| New APK won't install ("App not installed") | It was signed with a different key. Uninstall CaddX once, then set up the club signing key (section 5b) so it doesn't happen again. |
+| "trouble connecting" | Check the internet connection and the API key in `.env` (or on Vercel). Open `http://localhost:8787/api/health` to check the server. If you use a kiosk key, the screen's app and Vercel must have the same one. |
+| An answer ends with "I lost the connection" | The internet dropped, or the server stopped answering, part-way through. CaddX gives up after 30 seconds instead of waiting forever. Ask again. |
 
 ## 9. For developers
 
@@ -196,6 +249,6 @@ npm test
 
 - `server.js` runs the local server (Windows). `api/chat.js` is the Vercel function. Both use `lib/chat.js`, which calls Claude with streaming and sends the text as Server-Sent Events.
 - `public/js/app.js` runs the conversation loop. `speech.js` handles listening, talking and interruptions, using the Web Speech API in browsers or the native bridge in the Android app. `presence.js` handles camera face detection with MediaPipe, which runs locally on the screen, and falls back to motion detection. `avatar.js` animates the hologram.
-- `android/` contains the Android kiosk app (Java, no extra libraries). `SpeechBridge.java` provides native speech recognition, text-to-speech and echo-cancelled barge-in.
+- `android/` contains the Android kiosk app (Java; Vosk for offline listening). `SpeechBridge.java` provides native speech recognition, text-to-speech and echo-cancelled barge-in. `VoskStt.java` is the offline recogniser. `MainActivity.java` hosts the page and shows a help page instead of a black screen if the page doesn't start.
 - `public/js/liveavatar.js` connects HeyGen LiveAvatar. `lib/liveavatar.js` creates the session token on the server (`/api/avatar-token`), so the HeyGen key never reaches the screen. `SpeechRouter` in `speech.js` switches between the live avatar and the backup voice.
 - Privacy: camera frames are only analysed on the screen to detect a face. No image or video is stored or sent anywhere. Only the guest's spoken or typed text is sent to Claude to get an answer. With LiveAvatar on, the guest's voice is streamed to HeyGen so it can be transcribed.

@@ -13,8 +13,11 @@ const STT_MODEL = () => process.env.ELEVENLABS_STT_MODEL || "scribe_v3"; // most
 // Words the recogniser should expect (improves accuracy for names and golf terms).
 const KEYTERMS = ["CaddX", "Royal Golf Club", "Montgomerie", "Wee Monty", "tee time", "Riffa", "Links", "Slice", "Café T", "Repartee", "Hickory's", "padel", "TrackMan", "handicap", "birdie", "كادكس", "نادي الغولف الملكي"];
 
+// Switched off by default: the screens now listen and speak offline (Vosk +
+// SherpaTTS). A leftover ELEVENLABS_API_KEY alone must not leave these public
+// endpoints open to spending the club's ElevenLabs credit.
 export function voiceEnabled() {
-  return Boolean(process.env.ELEVENLABS_API_KEY);
+  return process.env.CADDX_CLOUD_VOICE === "1" && Boolean(process.env.ELEVENLABS_API_KEY);
 }
 
 function json(res, status, obj) {

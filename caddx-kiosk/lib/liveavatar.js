@@ -10,8 +10,10 @@ const API = process.env.LIVEAVATAR_API_URL || "https://api.liveavatar.com";
 // The only avatar available in sandbox mode (free, ~1 minute sessions, for testing).
 export const SANDBOX_AVATAR_ID = "dd73ea75-1218-4ef3-92ce-606d5f7fbc0a";
 
+// Switched off by default (the presenter videos are used instead). A leftover
+// LIVEAVATAR_API_KEY alone must not let anyone open paid avatar sessions.
 export function liveAvatarEnabled() {
-  return Boolean(process.env.LIVEAVATAR_API_KEY);
+  return process.env.CADDX_LIVE_AVATAR === "1" && Boolean(process.env.LIVEAVATAR_API_KEY);
 }
 
 /** Builds the token request body for the given language ("en" | "ar"). */

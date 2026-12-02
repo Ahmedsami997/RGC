@@ -40,19 +40,54 @@ jobs:
           distribution: temurin
           java-version: 17
       # Offline speech recognition model (Vosk, English, ~40 MB) bundled into the app.
+      # Kept in the Actions cache, so a build doesn't depend on the model website being up.
+      - name: Cache offline speech model
+        id: vosk-cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/vosk-model
+          key: vosk-model-small-en-us-0.15
       - name: Download offline speech model
+        if: steps.vosk-cache.outputs.cache-hit != 'true'
         run: |
-          mkdir -p app/src/main/assets /tmp/vosk
-          curl -fsSL --retry 3 -o /tmp/vosk/model.zip https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
+          mkdir -p /tmp/vosk /tmp/vosk-model
+          curl -fsSL --retry 5 --retry-delay 10 -o /tmp/vosk/model.zip https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
           unzip -q /tmp/vosk/model.zip -d /tmp/vosk
+          mv /tmp/vosk/vosk-model-small-en-us-0.15/* /tmp/vosk-model/
+      - name: Add offline speech model to the app
+        run: |
+          test -d /tmp/vosk-model/am || { echo "Vosk model is missing or incomplete"; exit 1; }
+          mkdir -p app/src/main/assets
           rm -rf app/src/main/assets/model-en-us
-          mv /tmp/vosk/vosk-model-small-en-us-0.15 app/src/main/assets/model-en-us
+          cp -r /tmp/vosk-model app/src/main/assets/model-en-us
           echo "vosk-model-small-en-us-0.15" > app/src/main/assets/model-en-us/uuid
           du -sh app/src/main/assets/model-en-us
+      # The club's signing key (optional secrets, see README "Same signing key on every build").
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.CADDX_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.CADDX_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.CADDX_KEY_ALIAS }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && { [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ]; }; then
+            echo "::warning::CADDX_KEYSTORE_B64 is set but CADDX_KEYSTORE_PASSWORD or CADDX_KEY_ALIAS is missing: falling back to a one-off key. See README."
+          elif [ -n "$KEYSTORE_B64" ]; then
+            # Line breaks/spaces sneak in when the text is pasted into GitHub: drop them.
+            printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/caddx.keystore"
+            echo "CADDX_KEYSTORE_FILE=$RUNNER_TEMP/caddx.keystore" >> "$GITHUB_ENV"
+            echo "Using the club signing key: new APKs install as updates."
+          else
+            echo "::warning::No CADDX_KEYSTORE_B64 secret: this APK uses a one-off key, so the old app must be uninstalled first. See README."
+          fi
       # GitHub's ubuntu runners already include the Android SDK (ANDROID_HOME).
       - name: Build APK
         env:
           CADDX_URL: ${{ github.event.inputs.caddx_url }}
+          CADDX_BUILD_NUMBER: ${{ github.run_number }}
+          CADDX_KEYSTORE_PASSWORD: ${{ secrets.CADDX_KEYSTORE_PASSWORD }}
+          CADDX_KEY_ALIAS: ${{ secrets.CADDX_KEY_ALIAS }}
+          CADDX_KEY_PASSWORD: ${{ secrets.CADDX_KEY_PASSWORD }}
+          CADDX_KIOSK_KEY: ${{ secrets.CADDX_KIOSK_KEY }}
         run: |
           if [ -n "$CADDX_URL" ]; then
             ./gradlew --no-daemon assembleRelease -PcaddxUrl="$CADDX_URL"
@@ -61,6 +96,6 @@ jobs:
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: CaddX-android-apk
+          name: CaddX-android-apk-${{ github.run_number }}
           path: caddx-kiosk/android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error

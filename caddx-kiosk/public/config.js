@@ -2,7 +2,9 @@
 window.CADDX_CONFIG = {
   // Where the chat API lives. "" = same server that serves this page.
   apiBase: "",
-  // Must match CADDX_KIOSK_KEY on the server if you set one (optional).
+  // Leave empty. The CaddX Android app sends the key itself (built in from the
+  // CADDX_KIOSK_KEY GitHub secret), so it never appears in this public file.
+  // Only fill this in for a screen that runs in a normal browser.
   kioskKey: "",
 
   // Starting language: "en" or "ar". Guests can switch by tapping the language in the header.
@@ -66,9 +68,14 @@ window.CADDX_CONFIG = {
     helloWhenSeen: true,
   },
 
-  // Cloud voice (ElevenLabs): used automatically when ELEVENLABS_API_KEY is set on the server.
-  // Set to false to always use the screen's own voice.
-  cloudVoice: false, // off: CaddX uses the free offline voice (app v6 + SherpaTTS)
+  // Cloud voice (ElevenLabs): only used when this is true AND the server has
+  // CADDX_CLOUD_VOICE=1 and ELEVENLABS_API_KEY set.
+  cloudVoice: false, // off: CaddX uses the free offline voice (app v6+ with SherpaTTS)
+
+  // If the AI server doesn't start answering within this time (or goes quiet in the
+  // middle of an answer), CaddX apologises instead of waiting forever.
+  chatTimeoutMs: 30000,
+  chatStallMs: 20000,
 
   // Graphics: "auto" = light effects on Android screens (smooth on big 4K panels), full on PCs.
   // "lite" = always light, "full" = always all effects. You can also add ?perf=lite to the URL.
@@ -95,17 +102,21 @@ window.CADDX_CONFIG = {
     // Interrupt by talking: false = CaddX always finishes what he is saying, whatever he hears
     // (staff/guests can still tap the mic to stop him). true = talking over him stops him.
     bargeIn: false,
-    // Only accept speech while the camera sees someone in front of the screen (stops CaddX
-    // "hearing" background noise). Speech is also accepted for 20 s after anyone touches the screen.
+    // Only accept speech when someone is there (stops CaddX "hearing" background noise):
+    // the camera sees a face, OR the guest said "Hi CaddX" in the last 90 s, touched the
+    // screen in the last 30 s, or asked a question by voice in the last 45 s.
     requireFace: true,
+    // Pause (ms) after CaddX stops talking before the microphone opens again, so the
+    // end of his own voice isn't heard as a question. Empty = 700 ms on the Android app.
+    // afterSpeakMs: 700,
     // If bargeIn is true: how much louder (dB) than the background a voice must be to interrupt.
     bargeInDb: 14,
   },
 
   // HeyGen LiveAvatar: real presenter video with exact lip-sync.
-  // Turned on automatically when LIVEAVATAR_API_KEY is set on the server.
+  // Only used when this is true AND the server has CADDX_LIVE_AVATAR=1 and LIVEAVATAR_API_KEY.
   liveAvatar: {
-    enabled: false, // turned off: CaddX uses the photo presenter + ElevenLabs voice
+    enabled: false, // turned off: CaddX uses the presenter videos + the screen's own voice
     connectTimeoutMs: 15000, // if the live avatar is not ready by then, use the photo avatar
     speakTimeoutMs: 9000, // if it does not start talking by then, use the backup voice
     bargeIn: true, // guest can interrupt by talking
